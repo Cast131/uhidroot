@@ -1,0 +1,58 @@
+# Símbolos clave — extracción de kallsyms (kallsyms-finder sobre boot.img)
+# grep -i amplio, máx. 8 líneas por término. CFI suffix = símbolo con hash/clang CFI.
+
+=== uhid_device_add_worker ===
+ffffffc010e928cc t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea
+ffffffc0117c3c94 t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea.cfi_jt
+
+=== commit_creds ===
+ffffffc0103312d4 T commit_creds
+ffffffc01179dadc t commit_creds.cfi_jt
+ffffffc0126cba38 r __ksymtab_commit_creds
+ffffffc012724621 r __kstrtab_commit_creds
+
+=== prepare_kernel_cred ===
+ffffffc010331828 T prepare_kernel_cred
+ffffffc01179d8bc t prepare_kernel_cred.cfi_jt
+ffffffc0126e3ee8 r __ksymtab_prepare_kernel_cred
+ffffffc012724661 r __kstrtab_prepare_kernel_cred
+
+=== selinux_state ===
+ffffffc013290000 B selinux_state
+
+=== init_cred ===
+ffffffc011580588 t maybe_init_creds
+ffffffc0126c0018 D init_cred
+ffffffc0126c1e00 D init_cred_kdp
+ffffffc012e483e8 D init_cred_use_cnt
+
+=== init_task ===
+ffffffc010362830 T sched_get_init_task_load
+ffffffc010362838 T sched_set_init_task_load
+ffffffc010368a78 T sched_init_task_load_show
+ffffffc010368b3c T sched_init_task_load_write
+ffffffc010368cac T sched_init_task_load_open
+ffffffc010492da4 T perf_event_init_task
+ffffffc0117b6df8 t sched_init_task_load_show.cfi_jt
+ffffffc0117b73e8 t sched_init_task_load_write.cfi_jt
+
+=== uhid_device ===
+ffffffc010e928cc t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea
+ffffffc0117c3c94 t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea.cfi_jt
+
+=== input_event ===
+ffffffc0103718e0 t cpuboost_input_event$03b066b41f2271bde9553e281c5b1227
+ffffffc010abae60 t adreno_input_event$2285ad1faeb4c7d670b7decbd7d7ad58
+ffffffc010ce9e98 T input_event
+ffffffc010ceec3c T input_event_from_user
+ffffffc010ceecf8 T input_event_to_user
+ffffffc010e86060 t hidinput_input_event$985d3e374b58d3743a1367e8531a778e
+ffffffc011010f3c t snd_rawmidi_input_event_work$137d053e796df3a52dda48d466ec8483
+ffffffc0112a59e8 t sde_encoder_input_event_work_handler$de6b91c108290422adc445e812224393
+
+=== wacom_intuos_pad ===
+
+=== wacom_wac_pen_serial_enforce ===
+
+=== init_task (exacto) ===
+ffffffc012d61e80 D init_task

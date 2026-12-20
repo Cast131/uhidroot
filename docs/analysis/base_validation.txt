@@ -1,0 +1,18 @@
+# Validación de base del ELF (llvm-readelf; readelf no disponible en PATH)
+
+## llvm-readelf -h kernel/kernel.elf | grep -E 'Entry|Type|Machine'
+  Type:                              EXEC (Executable file)
+  Machine:                           AArch64
+  Entry point address:               0xFFFFFFC0127B5344
+
+## llvm-readelf -S kernel/kernel.elf | grep -E '\.text|\.rodata|\.data' | head -10
+(vmlinux-to-elf no genera .text/.rodata/.data; genera .kernel/.kernel2/.bss)
+  [ 1] .kernel           PROGBITS        ffffffc010080000 000240 28b9b58 00 WAX  0   0  0
+  [ 2] .kernel2          PROGBITS        ffffffc012c54d98 28b9d98 63a468 00 WAX  0   0  0
+  [ 3] .bss              NOBITS          ffffffc01328f200 2ef4200 1000000 00 WAX  0   0  0
+
+## Conclusión
+Base supuesta: ffffffc010080000
+Sección .kernel (CÓDIGO): ffffffc010080000 — coincide exactamente con la base supuesta (delta = 0x0, dentro de ±0x200000).
+Entry point: ffffffc0127b5344 — dentro del rango de .kernel/.kernel2 (ffffffc010080000..ffffffc012f8e000).
+BASE COHERENTE.

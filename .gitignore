@@ -1,0 +1,35 @@
+# Build outputs and binaries
+build/
+.gradle/
+*.apk
+*.apk.idsig
+*.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+*.ko
+*.so
+*.o
+*.lto.o
+*.mod
+*.mod.c
+*.cmd
+*.order
+*.symvers
+*.bin
+
+# Secrets and local configuration
+*.keystore
+*.jks
+local.properties
+*.p12
+*.pem
+
+# Logs and device data (not part of the public repo)
+/logs/
+*.log
+*.txt.tmp
+*.raw
+
+# OS / editor noise
+.DS_Store
+__pycache__/
+*.swp

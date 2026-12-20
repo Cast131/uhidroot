@@ -1,0 +1,157 @@
+# CVE-2026-99491 PoC original — análisis (sesión 5)
+
+Repo analizado: exploits/CVE-2026-99491/ (NO modificado). Target original:
+Redmi K70 vermeer, 5.15.178-android13-8-...-ab13729987, aarch64, CFI_CLANG,
+KASLR, SELinux Enforcing, shell domain.
+
+## 1. Descubrimiento de la dirección de `cred` del proceso actual
+
+No usa `/proc/self/stat` ni un readtracefs de alto nivel para el puntero. Usa el
+raw trace ring de tracefs:
+
+- `TR_PATH = "/sys/kernel/tracing"`.
+- `trace_prepare()` escribe en `/sys/kernel/tracing/events/kmem/rss_stat/trigger`:
+  `!enable_event:kmem:kmem_cache_alloc`, `!enable_event:kmem:kmalloc`, luego
+  `enable_event:kmem:kmem_cache_alloc` y `enable_event:kmem:kmalloc`.
+  El trigger `rss_stat` es world-writable en el build probado; los eventos
+  `kmem:*` se habilitan por el propio trigger (shell no necesita escribir
+  directamente en `events/kmem/*/enable`).
+- `trace_kick()` hace `mmap` de 4 MB anonymous y toca una página cada 4096 B
+  para disparar `mm/rss_stat`, que a su vez dispara los eventos `kmem` ya
+  armados.
+- `trace_reset()` trunca `trace` y drena `per_cpu/cpuN/trace_pipe_raw`.
+- `spawn_wait_child(cpu)` hace `fork()` + `execl("/proc/self/exe", "exp",
+  "wait")`, fija afinidad al CPU elegido, y pasa pipes en fd 3 (comandos) y
+  fd 4 (estado). El niño avisa `CHILD_HELLO = 0x9941cce1` justo después del
+  `execve`, es decir después de que `prepare_creds()`/`commit_creds()`
+  instalaron su cred privada.
+- `trace_cred_ptr()` parsea el ring raw (registros de 4 KB con `commit` en +8,
+  eventos con `hdr&31`/`hdr>>5`, `common_pid` en `p+4`, `call_site` en `p+8`,
+  `ptr` en `p+16`, `bytes_req` en `p+24`). Selecciona los registros con:
+  - `common_pid == pid` del niño,
+  - `bytes_req == 0xb0` (`sizeof(struct cred)`),
+  - `(call_site & 0x1fffff) == 0x18a128` (`prepare_creds -> cred_jar`).
+  Empareja cada cred con el `lsm_cred_alloc` blob inmediatamente posterior:
+  `bytes_req` 24..32 y `(call_site & 0x1fffff) == 0xa4af8`. Guarda hasta 8
+  pares en `g_pair_cred[]`/`g_pair_blob[]` y hasta 8 punteros crudos en
+  `g_tr_ptrs[]`. Elige `R = g_pair_cred[0]` (primera asignación de la ventana).
+- Para identificar el cred **vivo** no hay oracle de lectura kernel: se hace
+  un store de prueba de 8 bytes en `cand[k] + 0x10` y el niño reporta
+  `geteuid()` por el pipe de estado; el primer candidato con `euid == 0` es
+  el cred real.
+- Constantes per-profile: `SID_INIT_PROFILE=72`, `LBS_CRED_PROFILE=0`,
+  `AVC_SITE_LOW21=0xaca00` (avc_alloc_node).
+- `vuln_precheck.h` comprueba release conocida, `uname`, page size 4096,
+  tracefs (`events/kmem`, `per_cpu/cpu0/trace_pipe_raw`, `rss_stat/trigger`,
+  `tracing_on`) y `panic_on_warn`. Requiere `--force`/`VULN_FORCE=1` en un
+  release no listado.
+
+## 2. Offsets de `struct cred` usados por el EXP original (5.15.178)
+
+Del comentario de `src/exp.c` (vmlinux .symtab + desensamblado):
+
+| campo | offset |
+|---|---|
+| `usage` | 0x00 |
+| `uid` | 0x04 |
+| `gid` | 0x08 |
+| `suid` | 0x0c |
+| `sgid` | 0x10 |
+| `euid` | 0x14 |
+| `egid` | 0x18 |
+| `fsuid` | 0x1c |
+| `fsgid` | 0x20 |
+| `securebits` | 0x24 |
+| `cap_inheritable` | 0x28 |
+| `cap_permitted` | 0x30 |
+| `cap_effective` | 0x38 |
+| `cap_bset` | 0x40 |
+| `cap_ambient` | 0x48 |
+| `security` | 0x78 |
+
+Uso concreto en el exploit:
+
+- `direct_uaf_write(cand + 0x10)`: la palabra de 8 bytes
+  `05 00 0e 00 00 00 00 00` deja `sgid = 0x000e0005` y **`euid = 0`** en
+  `+0x14`. Ese es el euid oracle.
+- Capabilities: stores traslapados en `R + 0x36`, `R + 0x3a`, `R + 0x3e`
+  fijan `CapEff/CapBnd = 0x0005000e0005000e` y (`W3` al final)
+  `cap_bset = 0xe`. Se re-disparan según el readback de
+  `/proc/self/status` del niño (`cap_effective`, `CapBnd`).
+- `direct_uaf_write_syn(R + 0x1c)`: 8 bytes cero en `fsuid/fsgid`, para que
+  el niño abra el archivo root-owned `0644` `/sys/fs/selinux/enforce` por
+  los bits DAC de owner (no por `CAP_DAC_OVERRIDE`, que el class check
+  deniega a shell).
+
+## 3. Offsets de `selinux_state` en el EXP original
+
+`SYM_SELINUX_STATE = 0xffffffc00ad99cf0`, con el comentario
+`enforcing@0, checkreqprot@1, initialized@2, policycap@3`.
+**Pero la ruta final NO escribe `selinux_state`**: la ruta descartada
+(`selinux_state-6`) corrompía `sel_netport_hash[255].list.prev` y podía hacer
+panic en un bind posterior a puerto 255. En su lugar:
+
+- El niño hace `open("/sys/fs/selinux/enforce", O_WRONLY)` y un `write`
+  denegado; eso asigna un `struct avc_node` de 72 B.
+- `trace_avc_ptr()` localiza la asignación por `(call_site & 0x1fffff) ==
+  0xaca00`.
+- `direct_uaf_write(node + 28)` escribe `AVD_FLAGS_PERMISSIVE` (bit 0 de
+  `avd.flags`) en la decisión cacheada; `avc_denied()` devuelve 0 y el
+  propio `setenforce` del niño es permitido. Luego se restaura Enforcing.
+- Layout del nodo AVC documentado: `ssid@0 tsid@4 tclass@8 avd.allowed@12
+  auditallow@16 auditdeny@20 seqno@24 flags@28 xp_node@32 hash@40 rhead@56`.
+
+## 4. Técnica de heap grooming / spray para reclaim del `input_dev`
+
+- Vulnerabilidad: el par uhid stylus+touch comparte físico `uhidpair/99`.
+  Al destruir el touch se libera su `input_dev` (kmalloc-2k) mientras el pad
+  sobreviviente conserva `wacom_wac->shared->touch_input`; el reporte MUTE
+  del pad sigue llamando `input_event()` sobre ese objeto liberado.
+- `spray_setup()`: 24 `socketpair(AF_UNIX, SOCK_STREAM, 0)` con
+  `SO_RCVBUF`/`SO_SNDBUF` agrandados.
+- `spray_fire(n, buf)`: `write()` de `SPRAY_LEN = 1664` bytes en cada par;
+  los skb caen en el mismo kmalloc-2k que el `input_dev` liberado.
+- `spray_spread(n, ms, buf)`: reparte los disparos en el tiempo para
+  aumentar la probabilidad de caer justo en el slot liberado.
+- `spray_drain()`: `recv(MSG_DONTWAIT)` libera los skb entre intentos.
+- Payload falso `input_dev` construido por `build_direct_uaf()`:
+  `evbit@40` (`0x20` o `0x21` para SYN), `swbit@200 = 1<<14`,
+  `sw@0x1d0 = 1<<14`, `num_vals@1520 = 0`, `max_vals@1524 = 0x1000`,
+  **`vals@1528 = target`** (puntero arbitrario).
+- El reporte del pad `{0x02,0x02}` (MUTE_DEVICE=1) hace que
+  `input_handle_event()` escriba 8 bytes fijos en `*vals` sin llamada
+  indirecta (CFI clásico no participa):
+  - switch word `05 00 0e 00 00 00 00 00`;
+  - si `sw[]` se deja en 0, el switch se descarta y `input_sync()` escribe
+    `input_value(0,0,0)` = 8 bytes cero (SYN zero).
+- Cada store es un UAF independiente; el EXP re-dispara y valida por
+  oráculos userspace (`geteuid()`, `/proc/self/status`).
+
+## 5. Encadenamiento de la primitiva de leak (CVE-2026-98499)
+
+Está **integrada en el propio EXP**, no asumida externa:
+
+- `gen_rdesc(index)` crea un descriptor Digitizer/Pen con `Usage Minimum`
+  2-byte `0x1a 0x00 0x01`, `Usage Maximum` 2-byte `0x2a` parcheado a
+  `0x0100 + index - 1`, y `Usage 0x09 0x5b` = HID_DG_TOOLSERIALNUMBER.
+  Report Count = 1, Report Size = 32. El driver pre-fix itera hasta
+  `field->maxusage` y reads `uhid + 88 + 4*index` en el build 5.15.
+- `anchor_create()` crea un uhid con ese descriptor, espera el nodo evdev
+  nuevo y drena la cola; `leak_word()` envía INPUT2 y lee `EV_MSC/MSC_SERIAL`.
+- En `main()`: 4 reintentos, `leak_word(2288)` y `leak_word(2289)` →
+  `worker.func` (el thunk CFI `uhid_device_add_worker.cfi_jt`) →
+  `slide = worker - SYM_UHID_WORKER` con
+  `SYM_UHID_WORKER = 0xffffffc009762578`.
+- `scripts/leak/leakgen.c` es un harness equivalente con
+  `EXTRACT_BASE 88u` y `gen_rdesc.py` genera el descriptor.
+
+## 6. Adaptación necesaria a 5.4 (resumen)
+
+- Base del leak: `uhid + 72 + 4*idx` (input2.data @ uhid+0x46), no `+88`.
+- Índices: 1096/1097 para waitq y **2284/2285** para worker.func.
+- `SYM_UHID_WORKER` (thunk CFI) = `0xffffffc0117c3c94`, no la función real.
+- `UHID_WAITQ_SELF` = `0x1168`, no `0x1178`.
+- Offsets de `input_dev`, `evdev_client`, cred y selinux_state deben
+  reverificarse contra este build 5.4 (ver `notes/cred_selinux_offsets.txt`).
+- Los site IDs de tracefs (`0x18a128`, `0xa4af8`, `0xaca00`) son
+  específicos del build 5.15 y casi seguro cambian en 5.4.

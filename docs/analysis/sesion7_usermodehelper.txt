@@ -1,0 +1,126 @@
+Sesión 7 — Ruta A: usermode-helper forging (2026-12-19)
+======================================================
+
+OBJETIVO
+--------
+Evaluar si la primitiva 8B de CVE-2026-99491 alcanza para forjar
+work_struct + subprocess_info y ejecutar call_usermodehelper_exec_work
+con credenciales init (sin tocar creds), como hacen:
+  - exploits/ghostlock-a17 (Mobile Hacking Lab, A17 6.12)
+  - exploits/Root-My-Galaxy-Payloads/src/root.c (A36/A53/A15/etc)
+
+REFERENCIAS ESTUDIADAS
+----------------------
+1) ghostlock-a17/src/core/umh_root.c (requiere pipe physrw):
+   - Traversa system_unbound_wq -> wq->dfl_pwq (0xb0) -> pwq->pool (0x00),
+     verifica pwq->wq (0x08)==wq, espera pool->worklist (0x28) vacía y
+     pool->nr_idle (0x3c)>0.
+   - Lee color/refcnt/nr_active/max_active de pool_workqueue.
+   - Escribe en una página kernel una copia falsa de subprocess_info:
+       work.data = pwq | (color<<4) | 5
+       work.entry = self-referencing/list links al worklist
+       work.func = call_usermodehelper_exec_work
+       complete / path / argv / envp
+   - Incrementa nr_in_flight, nr_active, refcnt; enlaza fake_entry al
+     worklist; despierta workers con tormenta ptmx (posix_openpt/grantpt/
+     unlockpt + close); espera completion->done; luego handle_umh_mode()
+     (argv[1]=="--umh") hace setuid(0)/setgid(0) y exec sh.
+   - El UMH corre con credenciales init (uid 0, u:r:kernel:s0).
+
+2) Root-My-Galaxy-Payloads/src/root.c: install_workqueue_umh_root()
+   - Misma técnica, usando el canal arbitrario read/write de CVE-2026-43499
+     (root_read*/root_write* sobre página física via pipe_buffer).
+   - Offset por target en src/targets/*/target.h:
+       CALL_USERMODEHELPER_EXEC_WORK_OFF, SYSTEM_UNBOUND_WQ,
+       ROOT_UMH_WORK_OFF=0x6000, ROOT_UMH_DATA_OFF=0x6200.
+   - Verifica página scratch a cero, lee wq/pwq/pool y contadores, escribe
+     fake work_struct + umh_kernel_data, enlaza, despierta con ptmx y
+     espera completion.
+
+SÍMBOLOS 5.4 (kernel/kallsyms.txt, G990U3UESOIZK2, link-time)
+------------------------------------------------------------
+  call_usermodehelper_setup   0xffffffc01031e01c T (exp: __ksymtab 0x126ca778)
+  call_usermodehelper_setup_file 0xffffffc01031e228 T
+  call_usermodehelper_exec    0xffffffc01031e648 T (exp)
+  call_usermodehelper         0xffffffc01031e8cc T (exp)
+  call_usermodehelper_exec_work$69c6... 0xffffffc01031e0bc t (estática)
+      thunk CFI: 0xffffffc01031e0bc -> cfi_jt 0xffffffc0117c3970
+  call_usermodehelper_exec_async$69c6... 0xffffffc01031ebe4 t
+  system_wq                   0xffffffc012c6fa30 D
+  system_unbound_wq           0xffffffc012c6fa48 D
+  (subprocess_info no es símbolo; sólo struct en headers)
+  usermodehelper_disabled, usermodehelper_table, etc. presentes.
+
+LAYOUT subprocess_info EN 5.4 (derivado de desensamblado)
+---------------------------------------------------------
+call_usermodehelper_setup: kmem_cache_alloc_trace(..., 0x80) -> 128 bytes.
+Stores en setup (x0 = sub_info):
+  [0x00] work.data = 0xfffffffe0 (estado inicial)
+  [0x08] work.entry.next = &work.entry
+  [0x10] work.entry.prev = &work.entry
+  [0x18] work.func = call_usermodehelper_exec_work.cfi_jt
+  [0x30] complete (usado por xchg en call_usermodehelper_exec_work)
+  [0x38] path
+  [0x40] argv
+  [0x48] envp
+  [0x58] wait (int; exec_work testea bit 1 = UMH_WAIT_PROC)
+  [0x5c] retval (int)
+  [0x68] init (fn ptr)
+  [0x70] cleanup (fn ptr)
+  [0x78] data
+  tamaño 0x80 (128 bytes).
+Nota: work_struct ocupa 0x30 (48) bytes en este kernel (padding KABI; mismo
+tamaño que usa ghostlock con work[48]); hay huecos en 0x20..0x2f, 0x50..0x57
+y 0x60..0x67 (campos reservados/KABI).
+
+CONFIG_RELEVANTE EN EL DISPOSITIVO
+----------------------------------
+  CONFIG_STATIC_USERMODEHELPER=y
+  CONFIG_STATIC_USERMODEHELPER_PATH="/system/bin/umh/usermode-helper-replica"
+  - call_usermodehelper_setup NO guarda el path del llamante: escribe en
+    sub_info+0x38 el string estático (const en 0xffffffc012277575:
+    "/system/bin/umh/usermode-helper-replica").
+  - Ese path NO EXISTE en el dispositivo (/system/bin/umh ausente). Cualquier
+    UMH normal del kernel falla. Un subprocess_info forjado directamente
+    podría poner otro path, pero:
+      * call_usermodehelper_exec llama a task_defex_user_exec(path)
+        (0xffffffc0107ba7f8) en 0x1031e730, con string "[DEFEX] UMH Exec Denied: %s";
+        el path debe pasar DEFEX.
+      * call_usermodehelper_exec_work usa CFI para init/cleanup (tabla de 3).
+  CONFIG_MODVERSIONS=y, CONFIG_MODULE_SIG no set, etc. (ver kernelsu).
+
+VIABILIDAD CON LA PRIMITIVA ACTUAL (CVE-2026-99491)
+---------------------------------------------------
+Primitiva disponible:
+  - Escritura de 1 palabra de 8 bytes por disparo UAF, a dirección arbitraria:
+      W  = 0x00000000000e0005  (bytes 05 00 0e 00 00 00 00 00; EV_SW)
+      0  = 0x0000000000000000  (8 ceros; EV_SYN)
+    Se pueden encadenar disparos (comprobado: 3 palabras para caps).
+  - Leak OOB de CVE-2026-98499: 32 bits en uhid_device + 72 + 4*idx (idx u16
+    en nuestro report descriptor -> como máximo ~+256 KiB alrededor del
+    uhid_device). NO es lectura arbitraria de direcciones globales.
+  - No hay primitiva de llamada controlada en el EXP (el README dice
+    "controlled call" por el UAF wacom, pero el primitivo final es data-only:
+    input_handle_event escribe input_value en dev->vals; dev->event=0 y el
+    callback indirecto pasa por CFI).
+
+Requisitos del forging UMH:
+  - escribir punteros de 64 bits: work.func (texto + slide), work.data
+    (pwq|color|flags), work.entry.next/prev (list_head del pool), complete,
+    path, argv, envp, init/cleanup;
+  - leer y actualizar contadores (nr_in_flight, nr_active, refcnt) y el
+    worklist head;
+  - leer system_wq (global) -> dfl_pwq -> pool -> worklist.
+
+Con W/0 no se puede formar ningún puntero kernel (0xffffff...), ni siquiera
+escribir work.func; tampoco hay lectura arbitraria para traversar la
+workqueue. "Varias escrituras encadenadas" no resuelven la restricción de
+valores (sólo 0 y 0x000e0005) ni la falta de lectura.
+
+CONCLUSIÓN RUTA A
+-----------------
+NO VIABLE con la primitiva actual de CVE-2026-99491. Requiere una primitiva
+más potente: lectura/escritura arbitraria (p.ej. canal physrw con
+pipe_buffer como ghostlock, o el read/write de CVE-2026-43499). Descartada
+para esta cadena. No se implementó esqueleto C (la tarea lo condicionaba a
+viabilidad).

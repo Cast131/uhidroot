@@ -1,0 +1,58 @@
+=== auto_root start Sat Dec 19 20:25:23 -05 2026 ===
+[*] waited 20s for load, loadavg=21.56 6.85 2.39 2/4922 11691
+=== selinux write try 1 ===
+[+] worker.func(CFI thunk) = 0xffffffc0118f3c94
+[+] slide = 0x130000 (4KB aligned)
+[+] target = 0xffffffc013579414 (link 0xffffffc013449414 + slide 0x130000) [selinux_enforcing global] [zero write]
+[+] UAF write dispatched at 0xffffffc013579414
+write_selinux_rc=0 enforce=Permissive
+=== capmod try 1 ===
+[-] no evdev node for anchor index 2285
+[+] worker.func(CFI thunk) = 0xffffffc0118f3c94
+[+] slide = 0x130000
+[+] cred trace site low21 = 0x60d74 / 0x60c40
+[+] path /sys/kernel/tracing/events/kmem/rss_stat/trigger
+[+] path /sys/kernel/tracing/per_cpu/cpu0/trace_pipe_raw
+[+] path /sys/kernel/tracing/tracing_on
+[+] stalled victim pid=12398 etid=12399
+[+] exec stalled in de_thread (leader at PTRACE_EVENT_EXIT)
+[t] type=233 site=0xffffffc010460d74 req=0xa8 ptr=0xffffff81016750c0
+[*] trace: pidhit=24 typehit=24 reqhit=1 sitehit=1 ptrs=1
+[*]   cand 1 = 0xffffff81016750c0 (count=1)
+[+] bprm->cred (normal, writable) = 0xffffff81016750c0
+[+] cap-only patch: fixed words at +0x36/+0x3a/+0x3e (no id writes)
+[*] fixed @ 0xffffff81016750f6 try 1: sw=1 nv=1
+[*] fixed @ 0xffffff81016750fa try 1: sw=1 nv=1
+[*] fixed @ 0xffffff81016750fe try 1: sw=1 nv=1
+[+] caps planted in bprm->cred (identity untouched)
+[+] child hello (exec completed)
+[+] child uid=2000 euid=2000 gid=2000 egid=2000
+[+] child caps: CapInh:	0000000000000000 CapPrm:	0005000000000000 CapEff:	0005000e0005000e CapBnd:	000000000000000e CapAmb:	0000000000000000 
+[+] child uid=2000 euid=2000 CapEff=0x5000e0005000e
+[+] kdp params: prepare_ro_creds_addr=0xffffffc011083630 kdp_assign_pgd_addr=0xffffffc011083c28 put_cred_addr=0xffffffc011083380 get_task_creds_addr=0xffffffc0108ec3f4 set_task_creds_addr=0xffffffc0108ec588 real_cred_off=0x800 cred_off=0x808
+[+] child finit_module(/data/local/tmp/mod_kdp_root.ko): ret=0 errno=0 (Success) in_proc_modules=1
+[*] diag: modules_disabled=0 seccomp=0 delete_nonexistent: ret=-1 errno=2 (No such file or directory) chroot(/): ret=0 errno=0 (Success)
+[*] diag: cmdline=cgroup_disable=pressure log_buf_len=256K rcupdate.rcu_expedited=1 rcu_nocbs=0-7 kpti=off console=null androidboot.hardware=qcom androidboot.memcg=1 lpm_levels.sleep_disabled=1 video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 service_locator.e
+[+] /proc/modules: mod_kdp_root 24576 0 - Live 0x0000000000000000 (O)
+[+] after mod: child uid=0 euid=0 CapEff=0x3fffffffff
+[+] after mod: child caps: CapInh:	0000000000000000 CapPrm:	0000003fffffffff CapEff:	0000003fffffffff CapBnd:	0000003fffffffff CapAmb:	0000000000000000 
+[+] executing root shell (
+  id
+  getenforce
+  sed -n "/^Uid:/p;/^Gid:/p;/^Cap/p" /proc/self/status
+  echo AUTO_ROOT_DONE
+)
+uid=0(root) gid=0(root) groups=0(root) context=u:r:kernel:s0
+Permissive
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000003fffffffff
+CapEff:	0000003fffffffff
+CapBnd:	0000003fffffffff
+CapAmb:	0000000000000000
+AUTO_ROOT_DONE
+[+] shell exit status=0
+capmod_rc=0
+capmod_ok=1
+=== auto_root end Sat Dec 19 20:25:56 -05 2026 ===

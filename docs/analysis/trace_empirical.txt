@@ -1,0 +1,141 @@
+Sesión 6-bis — Diagnóstico empírico del oracle tracefs (2026-12-19)
+====================================================================
+
+1) ESTADO INICIAL DE TRACEFS
+----------------------------
+Comando:
+  adb -s REDACTED_SERIAL shell "cat /sys/kernel/tracing/tracing_on; echo ---; \
+    cat /sys/kernel/tracing/events/kmem/rss_stat/enable; echo ---; \
+    cat /sys/kernel/tracing/events/kmem/kmalloc/enable; echo ---; \
+    cat /sys/kernel/tracing/events/kmem/kmem_cache_alloc/enable"
+
+Salida cruda:
+  0
+  ---
+  0*
+  ---
+  1*
+  ---
+  1*
+
+Conclusión: `tracing_on=0`, `rss_stat/enable=0*`, pero los eventos
+`kmalloc` y `kmem_cache_alloc` ya estaban habilitados (`1*`) por los
+triggers instalados por el PoC de la Sesión 5/6. `rss_stat` NO está
+habilitado: el kernel 5.4 de este build no emite eventos rss_stat
+para cred_alloc_blank/prepare_creds (0 líneas en 25 MB de trace).
+
+2) CAPTURA EMPIRICA (execl x5 de /system/bin/true)
+--------------------------------------------------
+Se activó `tracing_on=1` y se capturó `trace_pipe` en texto mientras
+se ejecutaban 5 veces `/system/bin/true`; luego se restauró `tracing_on=0`.
+
+Resultados del archivo crudo (24,899,983 bytes):
+  grep -c rss_stat                 -> 0
+  grep -c prepare_creds            -> 60  (primera captura), 44 (verificación)
+  grep -c cred_alloc_blank         -> 0
+  grep -c "bytes_req=168"          -> 60
+  grep -c "bytes_req=176"          -> 0
+
+Formato exacto de la línea (ftrace texto):
+              sh-32300   [000] .... 34508.426936: kmem_cache_alloc: call_site=prepare_creds+0x20/0x2e8 ptr=0000000090fcf935 bytes_req=168 bytes_alloc=192 gfp_flags=GFP_KERNEL
+            true-32303   [000] .... 34508.430283: kmem_cache_alloc: call_site=prepare_creds+0x20/0x2e8 ptr=0000000066799164 bytes_req=168 bytes_alloc=192 gfp_flags=GFP_KERNEL
+
+Campos relevantes para el parser:
+  - `bytes_req=168`  => 0xa8 = sizeof(struct cred) en este build 5.4.
+  - `call_site=prepare_creds+0x20/0x2e8` => la LR después de
+    `bl kmem_cache_alloc` dentro de prepare_creds (0x...0d54 + 0x20).
+  - `cred_alloc_blank` NO aparece en este kernel (no se llama en fork/exec).
+
+El evento correcto es `kmem_cache_alloc`, NO `rss_stat`. El PoC ya
+habilitaba `kmem_cache_alloc` mediante el trigger de rss_stat, así que
+la habilitación estaba bien; el problema era `tracing_on` y la
+sincronización/parseo del raw ring.
+
+3) CROSS-CHECK POR DESENSAMBLADO
+--------------------------------
+Símbolos (kernel/kallsyms.txt):
+  ffffffc010330c20 T cred_alloc_blank
+  ffffffc010330d54 T prepare_creds
+
+Desensamblado (llvm-objdump -d --start-address=0xffffffc010330d54
+--stop-address=0xffffffc010330e30 kernel/kernel.elf):
+  ffffffc010330d54: str  x30, [x18], #8
+  ffffffc010330d58: stp  x29, x30, [sp, #-0x20]!
+  ...
+  ffffffc010330d64: adrp x8, 0xffffffc0132a0000
+  ffffffc010330d68: ldr  x0, [x8, #0x170]
+  ffffffc010330d6c: mov  w1, #0xcc0
+  ffffffc010330d70: bl   0xffffffc01051c8c8 <kmem_cache_alloc>
+  ffffffc010330d74: mov  x19, x0          <== LR / call_site efectivo
+  ...
+  ffffffc010330d84: mov  w2, #0xa8        <== sizeof(cred)=0xa8 (168)
+
+  ffffffc010330c3c: bl   0xffffffc01051c8c8 <kmem_cache_alloc>
+  ffffffc010330c40: mov  x19, x0          <== LR de cred_alloc_blank
+
+Doble confirmación:
+  - Link call_site  = 0xffffffc010330d74
+  - low21           = 0xffffffc010330d74 & 0x1fffff = 0x18d74
+  - Runtime (slide 0x58000) = 0xffffffc01038ad74 -> low21 = 0x18d74
+  - ftrace dice `prepare_creds+0x20` = 0xffffffc010330d54 + 0x20
+    = 0xffffffc010330d74. Coincidencia exacta.
+
+Nota: `CRED_SITE_LINK2` (cred_alloc_blank, low21 0x18c40) se mantiene
+como fallback aunque este build no emite ese sitio.
+
+4) TRIGGER DE TRACEFS (sintaxis verificada)
+-------------------------------------------
+  printf '!enable_event:kmem:kmem_cache_alloc\n' > .../rss_stat/trigger  -> OK
+  printf 'enable_event:kmem:kmem_cache_alloc\n'  > .../rss_stat/trigger  -> OK
+  printf 'enable_event:kmem:kmalloc\n'           > .../rss_stat/trigger  -> OK (ya registrado)
+  cat .../rss_stat/trigger:
+    enable_event:kmem:kmem_cache_alloc:unlimited
+    enable_event:kmem:kmalloc:unlimited
+
+Escritura directa a `kmem_cache_alloc/enable` = Permission denied;
+el trigger indirecto es el mecanismo válido desde uid=2000.
+
+5) CONCLUSION PARA EL PARCHE
+----------------------------
+- `call_site=0x18d74` y `req=0xa8` ya eran correctos en el PoC.
+- Hay que asegurar `tracing_on=1` alrededor del exec del child y
+  evitar el `trace_reset()` que vaciaba el ring justo antes de leer.
+- El child debe correr en CPU 0 (ya lo hace con affinity 0) y el
+  parser raw debe tolerar los eventos de `kmem_cache_alloc` (mismo
+  layout usado por el PoC: pid@+4, site@+8, ptr@+16, req@+24).
+- Añadir alarm(30) para evitar el colgue de 6 min en trace_pipe_raw.
+
+------------------------------------------------------------------------
+VERIFICACIÓN ADICIONAL (misma Sesión 6-bis, tras revisar trayectoria)
+------------------------------------------------------------------------
+Se repitió la captura limpia (echo 1 > tracing_on; 5x /system/bin/true;
+lectura de /sys/kernel/tracing/trace; echo 0 > tracing_on):
+
+  sh-9499   [005] kmem_cache_alloc: call_site=prepare_creds+0x20/0x2e8
+                  ptr=... bytes_req=168 bytes_alloc=192 gfp_flags=GFP_KERNEL
+  true-9501 [000] kmem_cache_alloc: call_site=prepare_creds+0x20/0x2e8
+                  ptr=... bytes_req=168 bytes_alloc=192 gfp_flags=GFP_KERNEL
+
+  grep -c "call_site=prepare_creds" = 82 (todos bytes_req=168)
+  grep -c "rss_stat:" = 0 (rss_stat no está habilitado para registro)
+
+CORRECCIÓN ARITMÉTICA:
+  link   prepare_creds+0x20 = 0x10330d54 + 0x20 = 0x10330d74
+  runtime (slide 0x58000)   = 0xffffffc010388d74
+  low21 = 0x188d74  (NO 0x18d74; el runtime NO es 0x1038ad74)
+  PoC compara (CRED_SITE_LINK + slide) & 0x1fffff = 0x188d74 -> coincide.
+
+FORMATO RAW CONFIRMADO (events/kmem/kmem_cache_alloc/format):
+  ID 233; common_pid @ +4; call_site @ +8; ptr @ +16; bytes_req @ +24;
+  bytes_alloc @ +32; gfp_flags @ +40. El parser del PoC es correcto.
+  Eventos: kmalloc ID 232, kmem_cache_alloc ID 233, kmem_cache_free ID 237.
+
+HALLAZGO KDP (por qué no basta con prepare_creds):
+  commit_creds (0x103312d4) con kdp_cred_enable (0x126c1df8) != 0 llama a
+  prepare_ro_creds (0x10f53630) y guarda el cred RO en task+0x800/0x808.
+  prepare_ro_creds+0x60 (0x10f53690, bytes_req=200, alloc=256) es el cred RO
+  (cred_jar_ro); +0x78 (bytes_req=36) es usecnt_jar. cred_jar_ro/tsec_jar/
+  vfsmnt_cache están protegidas vía fastuh (EL2); SLUB delega writes de
+  freelist (fastuh func 0x44) y security_integrity_current (0x10f53cf8) hace
+  panic si la metadata KDP no cuadra.
+  copy_creds y override_creds también llaman a prepare_ro_creds.

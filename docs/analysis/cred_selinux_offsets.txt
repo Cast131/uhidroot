@@ -1,0 +1,124 @@
+# Offsets de struct cred y selinux_state en kernel 5.4.289-qgki (sesión 5)
+
+Metodo: lectura directa del contenido de `init_cred` en kernel/kernel.elf
+(`.kernel`: VA ffffffc010080000, file off 0x240) + desensamblado de las
+funciones SELinux con llvm-objdump del NDK r30. No se modifico el ELF.
+
+## struct cred — CONFIRMADO por el contenido de init_cred
+
+`init_cred @ ffffffc0126c0018` -> file offset 0x2640258. Volcado de 0xb0 bytes:
+
+```
+  +000: 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  +010: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  +020: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  +030: ff ff ff ff 3f 00 00 00 ff ff ff ff 3f 00 00 00
+  +040: ff ff ff ff 3f 00 00 00 00 00 00 00 00 00 00 00
+```
+
+Interpretacion (little-endian, kuid_t/kgid_t = 4 bytes en 5.4):
+
+| campo | offset | valor en init_cred |
+|---|---|---|
+| usage (atomic_t) | 0x00 | 4 (ATOMIC_INIT(4)) |
+| uid | 0x04 | 0 |
+| gid | 0x08 | 0 |
+| suid | 0x0c | 0 |
+| sgid | 0x10 | 0 |
+| euid | 0x14 | 0 |
+| egid | 0x18 | 0 |
+| fsuid | 0x1c | 0 |
+| fsgid | 0x20 | 0 |
+| securebits | 0x24 | 0 |
+| cap_inheritable | 0x28 | 0x0000000000000000 |
+| cap_permitted | 0x30 | 0x00000003ffffffff |
+| cap_effective | 0x38 | 0x00000003ffffffff |
+| cap_bset | 0x40 | 0x00000003ffffffff |
+| cap_ambient | 0x48 | 0 |
+| security | 0x78 | 0 (rellenado por runtime .rela.dyn) |
+| user | 0x80 | 0 (reloc) |
+| user_ns | 0x88 | 0 (reloc) |
+| group_info | 0x90 | 0 (reloc) |
+
+**Los offsets coinciden exactamente con los del EXP original de 5.15.178**
+(uid@4, sgid@0x10, euid@0x14, fsuid@0x1c, cap_effective@0x38). El store
+`05 00 0e 00 00 00 00 00` en `cred+0x10` sigue dejando `euid = 0` (byte +0x14).
+
+Nota: `init_cred_kdp @ ffffffc0126c1e00` esta todo a 0 en el archivo (shadow
+RKP/KDP), no usar como plantilla.
+
+## selinux_state->enforcing — HIPOTESIS +0x1 (corroborada por desensamblado)
+
+`selinux_state @ ffffffc013290000` esta en `.bss` (NOBITS), sin bytes en el
+archivo, pero el compilador referencia sus campos con `adrp xN, 0x13290000`
++ `ldrb [xN, #off]`. Evidencia directa (notes/sel_core_disasm.txt):
+
+- `ffffffc01078bf64: adrp x8, 0xffffffc013290000` +
+  `ffffffc01078bf68: ldrb w8, [x8, #0x8]`  -> campo @ +0x8
+- `ffffffc010790098: adrp x10, 0xffffffc013290000` +
+  `ffffffc01079009c: ldrb w10, [x10, #0x5]` -> policycap @ +0x5
+- `ffffffc0107919fc: adrp x8, 0xffffffc013290000` +
+  `ffffffc010791a00: ldrb w8, [x8, #0x2]`  -> checkreqprot @ +0x2
+- `ffffffc010794eb8: adrp x9, 0xffffffc013290000` +
+  `ffffffc010794ebc: ldrb w9, [x9, #0x4]`  -> policycap @ +0x4
+- `ffffffc010794ec4/ffffffc010794ec8: ldrb w23, [x8, #0x7]`
+- `ffffffc01078ab70: adrp x8, 0xffffffc013290000` +
+  `ffffffc01078ab74: ldr x8, [x8, #0x10]` -> puntero @ +0x10
+
+Layout deducido (idéntico a 5.4 upstream):
+  +0 disabled (bool), +1 enforcing (bool), +2 checkreqprot (bool),
+  +3 initialized (bool), +4.. policycap[], +8 avc*, +0x10 policy*, +0x18 mutex
+
+**Offset adoptado: enforcing = selinux_state + 0x1** (runtime
+`ffffffc0132e8001` = `0x13290001 + slide 0x58000`). Queda como hipótesis a
+validar en runtime porque este build Samsung tiene ademas variables globales
+separadas: `selinux_enforcing @ ffffffc013449414`,
+`selinux_enforcing_boot @ ffffffc013449418`, `checkreqprot @ ffffffc01344941c`.
+
+### Importante: camino de decision de este build Samsung
+
+`avc_denied @ ffffffc01078a638` (notes/avc_denied_disasm.txt):
+```
+ffffffc01078a64c: adrp x11, 0xffffffc013449000
+ffffffc01078a650: ldr  w12, [x11, #0x414]     ; selinux_enforcing (4 bytes)
+ffffffc01078a664: cbz  w12, 0xffffffc01078a678 ; 0 => permite
+ffffffc01078a668: ldrb w12, [x11, #0x10]      ; avd.flags PERMISSIVE
+ffffffc01078a66c: tbnz w12, #0, 0xffffffc01078a678
+```
+`enforcing_setup @ ffffffc0127e857c` escribe `str w8, [x9, #0x418]` y
+`str w8, [x10, #0x414]` (0x13449418 y 0x13449414); `sel_write_enforce @
+ffffffc0107988d4` tambien lee/escribe `[x22, #0x414]` con x22=0x13449000.
+Por tanto la decision de enforcement usa **selinux_enforcing (0x13449414)**,
+no `selinux_state+1`. Escribir 0 en `selinux_state+1` podria cambiar lo que
+reporta `getenforce` pero NO el comportamiento real de avc_denied. Se documenta
+para interpretar correctamente el test del paso 4.
+
+Direcciones runtime con slide 0x58000:
+  selinux_state      = ffffffc013290000 -> ffffffc0132e8000
+  selinux_state+1    = ffffffc0132e8001
+  selinux_enforcing  = ffffffc013449414 -> ffffffc0134a1414
+
+## Offsets de struct input_dev en 5.4 (necesarios para la escritura)
+
+Verificado en `input_event @ ffffffc010ce9e98` y `input_handle_event @
+ffffffc010ce9f24` (notes/input_handle_event_disasm.txt):
+
+| campo | 5.4 | 5.15 (original) |
+|---|---|---|
+| evbit | 0x28 (40) | 40 (igual) |
+| swbit | 0xc8 (200) | 200 (igual) |
+| sw (bitmap inline) | 0x1d0 (464) | 464 (igual) |
+| event | 0x1f0 (496) | 496 (igual) |
+| grab | 0x1f8 (504) | 504 (igual) |
+| event_lock | 0x200 (512) | 512 (igual) |
+| **num_vals** | **0x5e8 (1512)** | 1520 |
+| **max_vals** | **0x5ec (1516)** | 1524 |
+| **vals** | **0x5f0 (1520)** | 1528 |
+
+Evidencia: `ldr w9, [x19, #0x5e8]` (num_vals), `ldr w8, [x19, #0x5ec]`
+(max_vals), `ldr x8, [x19, #0x5f0]` (vals), seguido de
+`str w10, [x19, #0x5e8]` y `str w21/w20/w22, [x8]`. **Hay que bajar 8 bytes
+estos tres offsets o el write cae 8 bytes fuera del objetivo.**
+
+Nota de seguridad: `input_pass_values` hace `ldr x0, [x19, #0x1f8]` (grab) y
+`cbz x0` -> return, asi que con grab=0 en el payload el evento SYN es inofensivo.

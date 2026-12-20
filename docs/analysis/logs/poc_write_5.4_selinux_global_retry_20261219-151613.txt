@@ -1,0 +1,15 @@
+=== before ===
+Enforcing
+1=== run (--enforcing-global --spray 4096 --spread 300) ===
+[+] worker.func(CFI thunk) = 0xffffffc01181bc94
+[+] slide = 0x58000 (4KB aligned)
+[+] target = 0xffffffc0134a1414 (link 0xffffffc013449414 + slide 0x58000) [selinux_enforcing global] [zero write]
+[+] UAF write dispatched at 0xffffffc0134a1414
+=== run_exit=0 ===
+=== after ===
+Permissive
+0=== devices ===
+List of devices attached
+REDACTED_SERIAL            device usb:2149580800X product:r9q2uew model:SM_G990U3 device:r9q transport_id:29
+REDACTED_IP:5555    device product:r9q2uew model:SM_G990U3 device:r9q transport_id:3
+

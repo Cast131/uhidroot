@@ -1,0 +1,136 @@
+Sesión 7 — Ruta C: KernelSU / módulo KDP-compatible (2026-12-19)
+===============================================================
+
+REFERENCIA LOCAL: exploits/Root-My-Galaxy-Payloads
+--------------------------------------------------
+kernelsu/README.md:
+- Builds etiquetados por KMI: android15-6.6, android14-6.1, android13-5.15,
+  android12-5.10. El más cercano a nuestro kernel 5.4 es
+  android12-5.10 (p.ej. android12-5.10_kernelsu-samsung-kdp.ko,
+  ksud-samsung-android12-5.10-kdp).
+- No hay builds android11-5.4 ni fuente 5.4 en el repo. "No son
+  intercambiables entre KMIs" (vermagic, layout de structs, símbolos/CRC).
+- Patch de referencia: kernelsu/patches/KernelSU-v3.2.5-samsung-kdp-rkp-defex.patch
+  (1157 líneas). Contiene ramas LINUX_VERSION_CODE < 5.11 / 6.12 en
+  samsung_kdp.c, por lo que el diseño es trasladable, pero requiere compilar
+  contra el kernel 5.4.289-qgki exacto.
+
+MECANISMO KDP-COMPATIBLE (samsung_kdp.c del patch)
+---------------------------------------------------
+  ksu_samsung_kdp_commit_creds(struct cred *cred):
+    1. Prepara commit_work con target=current, old_cred=current_real_cred(),
+       rw_cred=cred; get_task_struct(target); schedule_work(&work);
+       espera completion.
+    2. samsung_kdp_commit_worker() (corre en workqueue; current_euid()==0):
+       - verifica target->cred/real_cred == old_cred;
+       - ro_cred = prepare_ro_creds(rw_cred, 0 /*SAMSUNG_KDP_COPY_CREDS*/, target);
+       - si cambió user, ajusta processes/ucounts;
+       - rcu_assign_pointer(target->real_cred, ro_cred);
+         rcu_assign_pointer(target->cred, ro_cred);
+       - kdp_assign_pgd(target);
+       - abort_creds(rw_cred); ksu_put_cred(old_cred) x2;
+       - log: "Samsung KDP task-scoped credential install pid=... uid=..."
+  ksu_samsung_kdp_init() resuelve por kallsyms:
+    prepare_ro_creds, kdp_assign_pgd,
+    kdp_usecount_dec_and_test (<6.12) o kdp_usecount_sub_and_test (>=6.12),
+    inc/dec_rlimit_ucounts (>=5.11).
+  Nota: el worker corre con credenciales de kworker (root/init_cred), de ahí
+  la comprobación current_euid()==0. Es un "credential install" task-scoped
+  que hace EL2 (kdp) legítimo.
+
+EQUIVALENTES EN NUESTRO 5.4 (kallsyms/desensamblado)
+-----------------------------------------------------
+  prepare_ro_creds   0xffffffc010f53630 T
+  kdp_assign_pgd     0xffffffc010f53c28 T
+  kdp_get_usecount   0xffffffc010f530ec T
+  is_kdp_protect_addr 0xffffffc010f531a0 T
+  kdp_free_security  0xffffffc010f53aec T
+  kdp_restrict_fork  0xffffffc010f53c74 T
+  kdp_cred_enable    0xffffffc0126c1df8 D
+  init_cred          0xffffffc0126c0018 D
+  init_cred_kdp      0xffffffc0126c1e00 D
+  kdp_init           0xffffffc012816e78 T
+  kdp_cred_init      0xffffffc01281704c T
+  cred_jar_ro/tsec_jar/usecnt_jar: 0xffffffc013533b58/b60/b68 (bss)
+  NO existen símbolos kdp_usecount_dec_and_test ni kdp_usecount_sub_and_test
+  en kallsyms 5.4 (sólo kdp_get_usecount; el refcount KDP está inlined en
+  get_new_cred/put_cred/__put_cred). Un port del patch necesitaría adaptar
+  esa parte (usar put_cred/get_cred o las rutas existentes).
+
+Semántica de prepare_ro_creds en 5.4 (disasm 0x10f53630):
+  argumentos: (struct cred *cred, int command, u64 task)
+    command 1 = commit_creds (verifica en ro_cred+0xb0 que bp_task == current)
+    command 0 = copy_creds   (verifica bp_task == task arg)
+    command 2 = override_creds (usa usecnt para cred original)
+  Asigna cred_jar_ro (200B, site +0x60), usecnt_jar (36B, +0x78),
+  tsec_jar (32B), temp 200B; llama fastuh_call(0xc300c002, 70, meta,
+  current, init_cred, init_cred_kdp). Luego verifica:
+    ro_cred+0xb0 == task/current, +0xb8 == pgd (mm->pgd o swapper_pg_dir),
+    +0x78 == security nuevo, +0xa8 == usecnt;
+    si no cuadra -> PANIC ("KDP Call failed task=... sec=... usecnt=... pgd=...").
+  Esto explica por qué fabricar un cred fake o saltarse el flujo KDP
+  termina en panic/watchdog.
+
+kdp_assign_pgd(task) (0x10f53c28):
+  mm = task+0x5a0; pgd = mm ? [mm+0x48] : swapper_pg_dir (0x126798000).
+  call fastuh_call(0xc300c002, 0x43 (67), task->cred (task+0x808), pgd, 0, 0).
+  Actualiza en EL2 el bp_pgd asociado al RO cred del target. Se usa porque
+  prepare_ro_creds(command=0) calcula el pgd con el current del worker
+  (kworker, mm NULL -> swapper_pg_dir) y luego hay que fijar el pgd real del
+  target usuario. En 5.4 también se llama desde copy_process+0x1488
+  (0xffffffc0102f8444) tras copy_creds cuando kdp_cred_enable!=0.
+
+¿SE PUEDE INVOCAR DESDE EL EXPLOIT DE ESPACIO DE USUARIO CON LA PRIMITIVA ACTUAL?
+--------------------------------------------------------------------------------
+No. prepare_ro_creds/kdp_assign_pgd son funciones de kernel; el exploit sólo
+tiene:
+  - escritura de 8B de valor 0 o 0x000e0005 en dirección arbitraria,
+  - leak relativo al uhid_device (CVE-2026-98499).
+No puede ejecutar código kernel, ni construir los metadatos que EL2 exige
+(bp_task/bp_pgd/security/usecnt/pgd). Escribir un cred/puntero a mano falla
+security_integrity_current (panic "KDP CRED PROTECTION VIOLATION") o el check
+de prepare_ro_creds. Por tanto la ruta C requiere cargar un módulo (o que un
+módulo existente como KernelSU haga la instalación task-scoped).
+
+VIABILIDAD DE CARGAR UN MÓDULO EN 5.4 SIN DESBLOQUEAR BOOTLOADER
+---------------------------------------------------------------
+Config del dispositivo (verificado):
+  CONFIG_MODULES=y, CONFIG_MODULE_UNLOAD=y, CONFIG_MODVERSIONS=y,
+  CONFIG_MODULE_SIG is not set (sin firma obligatoria),
+  CONFIG_STRICT_MODULE_RWX=y, CONFIG_KALLSYMS_ALL=y.
+  SELinux actual: Enforcing.
+
+Requisitos/obstáculos:
+  1. Compilar un .ko para 5.4.289-qgki exacto (vermagic y estructura) — no
+     tenemos el árbol fuente Samsung 5.4 en el workspace; sólo kernel.elf y
+     kallsyms. KernelSU v3.2.5 tiene código con ramas <5.11 pero no hay build
+     5.4 en Root-My-Galaxy-Payloads. Se necesitaría fuente/headers 5.4 o un
+     loader que relocalice símbolos (como el kallsyms-aware manual loader que
+     usan los builds 5.10+).
+  2. MODVERSIONS=y: el módulo debe llevar los CRC correctos de los símbolos
+     importados (o usar el loader que evita/parea __versions). Sin firma no
+     hay CONFIG_MODULE_SIG.
+  3. SELinux Enforcing: finit_module desde shell probablemente denegado por
+     política aunque se tenga CAP_SYS_MODULE (la ruta cap-only nos da
+     CAP_SYS_MODULE + CAP_MAC_ADMIN). Se necesitaría abrir ventana
+     permissive (la primitiva actual puede poner a 0 la global
+     selinux_enforcing — ya probado en Sesión 5 — o, si la política lo
+     permite, CAP_MAC_ADMIN sobre selinuxfs) y restaurar Enforcing después.
+  4. RKP/KDP sobre módulos: los README advierten que escrituras a
+     sys_call_table o parcheo de texto vivo disparan RKP/watchdog; los builds
+     KDP usan CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT, kprobes/kretprobes y el
+     patrón prepare_ro_creds + kdp_assign_pgd. Un módulo 5.4 debe seguir esa
+     línea (sin live text patching).
+  5. Tras cargar, KernelSU instala su cred task-scoped vía
+     ksu_samsung_kdp_commit_creds y proporciona su (u:r:ksu:s0).
+
+CONCLUSIÓN RUTA C
+-----------------
+Es el único camino identificado para convertir el cap-only (uid=2000 +
+CapEff con CAP_SYS_MODULE) en uid=0 real ("shell root"), y el mecanismo KDP
+está claro y tiene equivalentes en 5.4 (prepare_ro_creds, kdp_assign_pgd,
+kdp_cred_enable, cred_jar_ro). Pero es un trabajo de ingeniería grande:
+requiere construir/portar un módulo (idealmente un módulo mínimo KDP primero,
+luego KernelSU) contra el kernel 5.4 exacto, con loader de símbolos y sin
+live text patching. Recomendado como segunda fase tras confirmar cap-only
+(ya confirmada).

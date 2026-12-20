@@ -1,0 +1,19 @@
+# Wacom localización (sesión 3)
+
+## vendor_boot.img
+vmlinux-to-elf falló: ValueError: No version string found in this kernel.
+unpack_bootimg.py (AOSP, v3) extrajo vendor_ramdisk (679K, gzip cpio) y dtb (1.4M).
+ramdisk descomprimido en kernel/vendor_ramdisk/root: 46 módulos .ko; NO hay hid_wacom.ko ni ningún *wacom*.
+
+## Símbolos integrados en kernel.elf
+wacom_intuos_pad: AUSENTE (ni kallsyms ni llvm-nm). Código inlined dentro de wacom_intuos_irq @ ffffffc010e9b4a8 (ramas a 0x...b7f4/0x...b81c; switch de report id 0x0d..0x10 y 0x1c..0x23).
+wacom_wac_pen_serial_enforce: AUSENTE como símbolo. Lógica inlined en wacom_raw_event$0cf2820aedd2fc66b2e054f745572d54 @ ffffffc010e9fe1c:
+  - loop sobre field->usage[i] (stride 0x18) en 0xffffffc010e9ff24..0xffffffc010e9ff74
+  - comparación con HID_DG_TOOLSERIALNUMBER 0x0d005b en 0xffffffc010e9ff60-0x...ff6c
+  - llamada a hid_field_extract @ 0xffffffc010e8187c en 0xffffffc010e9ff88
+  - guarda el valor leído en wacom_wac->serial[0] (offset 0x290) en 0xffffffc010e9ffd0
+
+## uhid_device_add_worker
+ffffffc010e928cc t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea
+ffffffc0117c3c94 t uhid_device_add_worker$55fb9024b63f7ef5d67c335b622267ea.cfi_jt
+No existe entrada sin sufijo; la dirección de enlace real es la de la función ffffffc010e928cc (la de .cfi_jt es un thunk de CFI).

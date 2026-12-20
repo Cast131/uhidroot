@@ -1,0 +1,222 @@
+Sesión 8 — CAP_SYS_MODULE → KDP root (2026-12-19)
+==================================================
+
+OBJETIVO
+--------
+Cargar desde el proceso cap-only un módulo mínimo 5.4 que ejecute
+prepare_ro_creds + kdp_assign_pgd y deje al proceso con uid=0 real.
+
+RESULTADO
+---------
+ÉXITO. El hijo del PoC quedó uid=0 euid=0 con CapEff=CapPrm=CapBnd=
+0x0000003fffffffff (todas las capabilities de 5.4), sin kernel panic ni
+reboot. Módulos cargados en memoria: mod_test y mod_kdp_root. SELinux quedó
+en Permissive (necesario para superar el hook capable de SELinux; ver abajo).
+No se escribió nada en /system ni en particiones.
+
+1. ÁRBOL DE FUENTES 5.4 SAMSUNG
+-------------------------------
+El sitio opensource.samsung.com está tras Cloudflare para curl (403), pero
+web_fetch y un mirror de Archive.org del uploadId 13455 funcionaron:
+  https://archive.org/download/samsung-opensource-13455/
+
+Descargado a kernel/src-5.4/:
+  - SM-G990B_16_Opensource.zip (235,467,914 B)
+      Kernel.tar.gz (205 MB) + Platform.tar.gz + READMEs.
+      Árbol principal: kernel/src-5.4/main — Linux 5.4.289, defconfig
+      arch/arm64/configs/vendor/r9q_eur_openx_defconfig (r9q, GKI/qgki).
+      Extraído en kernel/src-5.4/main (≈1.2 GB).
+  - G990U3_OIZK2_combined.zip (313,587 B) — paquete delta combinado del OSRC
+      para G990U3UESOIZK2 (incluye G990BXXSMIZK1_kernel.tar.gz con 49
+      archivos, p.ej. drivers/hid/hid-core.c, defex, fscrypt, proc/base.c,
+      net/...). Aplicado sobre main con cp -R oizk2_combined/upd/Kernel/. main/.
+
+El OSRC sólo publica para SM-G990U3 un *_dts.zip y además los zips combinados
+con archivos fuente completos/delta; el build del dispositivo es OIZK2
+(2026-11-13), la fuente base es G990B (misma familia r9q, 5.4.289).
+
+Config del dispositivo: /proc/config.gz → kernel/src-5.4/device.config
+(7499 líneas). Se usó como out/.config + olddefconfig. Sólo desaparecieron
+símbolos no presentes en el árbol EUR (CONFIG_MACH_R9Q_USA_OPENW2,
+CONFIG_SEC_AUTO_INPUT) y se recalcularon los CC_HAS_*/CLANG_VERSION; se
+desactivó CONFIG_HEADERS_INSTALL (no hace falta headers_install y su sed no
+es portable a macOS).
+
+2. BUILD EN MACOS (Intel) — ADAPTACIONES LOCALES
+-------------------------------------------------
+Herramientas: Android NDK r30 clang 21.0.0 (r574158c); HOSTCC=/usr/bin/clang
+(Apple clang 14). Wrapper kernel/src-5.4/bin/aarch64-linux-gnu-clang:
+  exec $NDK/clang --target=aarch64-linux-gnu "$@"
+Uso: kernel/src-5.4/mk.sh (variables LLVM: LD=ld.lld, AR/NM/OBJCOPY/OBJDUMP/
+READELF/STRIP/OBJSIZE=llvm-*, LLVM_IAS=1, CC wrapper, HOSTCC).
+
+Parches/adaptaciones de portabilidad (sólo en el árbol de build local, no en
+los repos upstream):
+  - hostshim/asm/*.h (wrappers a <asm-generic/*.h>) y hostshim/elf.h
+    autocontenido (NDK linux/elf.h + elf-em.h + bits/elf_common.h + macros
+    ELF*_R_*), porque macOS no tiene <asm/types.h>, <elf.h> ni <openssl/*.h>.
+  - scripts/Makefile: se omitió hostprog extract-cert (requiere OpenSSL;
+    CONFIG_MODULE_SIG no está activo y SYSTEM_TRUSTED_KEYS="").
+  - scripts/mod/file2alias.c: #ifdef __APPLE__ renombra uuid_t a host_uuid_t
+    (macOS sys/types.h lo define como array) y adapta do_tee_entry.
+  - CONFIG_HEADERS_INSTALL=n en out/.config para no ejecutar headers_install
+    con sed BSD.
+  - arch/arm64/Makefile: desactivado el bloque que añade
+    -mstack-protector-guard=sysreg/-reg=sp_el0/-offset=1624. Motivo: el
+    kernel del dispositivo se compiló con clang 11, que no tiene
+    CONFIG_STACKPROTECTOR_PER_TASK; usa el canary global __stack_chk_guard
+    (presente y exportado en kernel.elf). Con clang 21 olddefconfig activó
+    per-task; el módulo debía usar el mismo modo global del kernel real.
+    Verificado en el .ko: usa __stack_chk_guard (sin flag sysreg), y
+    __cfi_check del módulo coincide con los typeids del kernel.
+
+3. VERMAGIC, MODVERSIONS Y CFI
+-----------------------------
+Vermagic exacto del dispositivo (encontrado en kernel.elf):
+  5.4.289-qgki-32192773-abG990U3UESOIZK2 SMP preempt mod_unload modversions aarch64
+
+Tras prepare, el build generaba 5.4.289-qgki. Se fijó la release exacta en:
+  out/include/config/kernel.release
+  out/include/generated/utsrelease.h
+El .ko resultante lleva en .modinfo exactamente la cadena anterior (no fue
+necesario parchear .modinfo a mano; si se cambiara la cadena, .modinfo es
+sección de cadenas NUL y puede editarse con la misma longitud o menos).
+
+Module.symvers: no viene incluido en el tarball de Samsung. Se generó
+kernel/src-5.4/extract_crc.py, que localiza __ksymtab_<sym> en kallsyms,
+calcula el índice (entradas de 24 B, orden alfabético verificado para los
+7570 no-GPL y 6119 GPL) y lee el CRC u32 en __kcrctab (+4 B por símbolo).
+Validación con genksyms propio compilando kernel/printk/printk.o y
+kernel/module.o:
+  __crc_printk = 0xc5850110  (coincide con kernel.elf)
+  __crc_module_layout = 0xd7250e17 (coincide)
+CRCs extraídos (todos EXPORT_SYMBOL):
+  module_layout 0xd7250e17, printk 0xc5850110, prepare_creds 0xa2823e32,
+  abort_creds 0x4345bc55, complete 0x29361773, wait_for_completion 0x6de13801,
+  queue_work_on 0x732ac580, system_wq 0x2d3385d3, __stack_chk_guard 0x8f678b07,
+  __stack_chk_fail 0xf0fdf6cb, __init_swait_queue_head 0x608741b5,
+  __init_waitqueue_head 0xd9a5ea54, memset 0xdcb764ad,
+  param_ops_ulong 0x41b2968f, cpu_hwcap_keys 0x5e2d7875,
+  arm64_const_caps_ready 0x14b89635.
+
+CFI (CONFIG_CFI_CLANG=y, LTO_CLANG=y, SHADOW_CALL_STACK=y):
+  - Typeid hash de clang 11 y clang 21 coincide (comprobado en kernel.elf):
+      FivE (initcall/module_init): 0x02b3a43e29242445
+      work_func_t (void (*)(struct work_struct *)): 0xaaf461adca6539ec
+    El __cfi_check del módulo contiene ambos typeids y mapea init_module.cfi_jt
+    y kdp_worker.cfi_jt correctamente.
+  - prepare_ro_creds, kdp_assign_pgd, put_cred, get_task_creds y
+    set_task_creds NO tienen thunk .cfi_jt en el kernel (no se usan
+    indirectamente en el kernel). Para llamarlos por dirección cruda se usan
+    wrappers con __attribute__((no_sanitize("cfi"))) que emiten un blr normal
+    con prólogo/epílogo SCS correctos (x18) y sin __cfi_slowpath.
+  - Los accesos a task_struct usan offsets explícitos (cred=0x808,
+    real_cred=0x800, verificados en commit_creds de kernel.elf) porque el
+    config del build difiere en STACKPROTECTOR_PER_TASK; struct cred sí
+    coincide y se comprobó con BUILD_BUG_ON (uid=4, euid=0x14,
+    cap_effective=0x38, security=0x78, user=0x80, user_ns=0x88,
+    group_info=0x90, sizeof=0xa8).
+
+4. TAREA 2/3 — MÓDULO HELLO WORLD Y CARGA
+-----------------------------------------
+kernel/mod_test/ (mod_test.c + Makefile): init pr_info("mod_test loaded"),
+exit pr_info("mod_test unloaded"). Compilado: kernel/mod_test/mod_test.ko
+(81,616 B), vermagic exacto, __versions con module_layout+printk.
+
+Primera ejecución con SELinux Enforcing (logs/poc_capmod_test_20261219-180052.txt):
+  child finit_module(/data/local/tmp/mod_test.ko): ret=-1 errno=1 (EPERM)
+  diag: modules_disabled=errno=13 seccomp=0
+        delete_nonexistent: ret=-1 errno=1 (EPERM)
+        chroot(/): ret=-1 errno=1 (EPERM)
+Causa: no era módulo/CRC/CFI. El hook capable de SELinux (selinux_capable →
+cred_has_capability/avc_has_perm) deniega CAP_SYS_MODULE al dominio shell
+aunque CapEff tenga el bit 16 → capable() devuelve false → may_init_module
+devuelve -EPERM. Además DEFEX tiene SYSCALL_CATCH(chroot/delete_module,...,
+-EPERM), por eso chroot/delete_module daban EPERM en Enforcing.
+
+Autorizado por la tarea 3a: se puso selinux_enforcing=0 con la escritura de
+Sesión 5 (logs/selinux_off_s8_20261219-180608.txt):
+  ./poc_write_5.4 --selinux-only --enforcing-global --spray 4096 --spread 300
+  target = link 0xffffffc013449414 + slide 0xa8000 = 0xffffffc0134f1414
+  getenforce: Enforcing → Permissive; /sys/fs/selinux/enforce = 0.
+
+Segunda ejecución (logs/poc_capmod_load_20261219-180615.txt):
+  child finit_module(/data/local/tmp/mod_test.ko): ret=0 errno=0 (Success)
+  in_proc_modules=1
+  /proc/modules: mod_test 20480 0 - Live 0x0000000000000000 (O)
+  diag: modules_disabled=0 seccomp=0 delete_nonexistent errno=2 (ENOENT)
+        chroot(/): ret=0
+Dispositivo estable, sin panic. (mod_test quedó cargado.)
+
+5. TAREA 4 — MÓDULO mod_kdp_root
+--------------------------------
+kernel/mod_kdp_root/mod_kdp_root.c (218,880 B .ko), params:
+  prepare_ro_creds_addr, kdp_assign_pgd_addr, put_cred_addr,
+  get_task_creds_addr, set_task_creds_addr, real_cred_off (0x800),
+  cred_off (0x808).
+
+Flujo (mimic de KernelSU samsung_kdp.c):
+  - init_module corre en el proceso hijo (uid=2000, caps cap-only). Guarda
+    target=current y old_cred=*(target+real_cred_off), verifica que
+    target->cred == old_cred, encola kdp_worker en system_wq y espera con
+    wait_for_completion.
+  - kdp_worker corre en un kworker (current=init_cred, uid/euid=0). Verifica
+    euid del worker vía offset raw; verifica que target->cred/real_cred sigan
+    siendo old_cred.
+  - rw_cred = prepare_creds(): copia init_cred del kworker → uid/gid=0, caps
+    full (CAP_FULL_SET), user=root_user, security copiado por SELinux.
+  - ro_cred = prepare_ro_creds(rw_cred, CMD_COPY_CREDS=0, (u64)target) vía
+    wrapper nocfi; retorno comprobado != NULL (comprobaciones internas KDP:
+    ro_cred+0xb0==target, +0x78==tsec, +0xa8==usecnt).
+  - user_changed = ro_cred->user != old_cred->user → atomic_inc(
+    ro_cred->user->processes); rcu_assign_pointer(target->real_cred,
+    ro_cred); rcu_assign_pointer(target->cred, ro_cred);
+    kdp_assign_pgd(target) vía wrapper nocfi; atomic_dec(
+    old_cred->user->processes).
+  - abort_creds(rw_cred); put_cred(old_cred) x2 vía wrapper nocfi;
+    complete(&done). exit() no revierte creds.
+
+Primera versión (sin sincronización DEFEX): finit_module cargó el módulo
+(mod_kdp_root apareció en /proc/modules), pero la salida del PoC quedó vacía
+(logs/poc_kdp_root_20261219-181854.txt, 0 B) y el hijo no sobrevivió al primer
+syscall posterior al cambio de creds: DEFEX PED (task_defex_check_creds en
+task_defex_enforce) detecta uid 2000→0 y mata el process group. KernelSU lo
+evita con ksu_samsung_defex_sync_current() que llama get_task_creds/
+set_task_creds(current, 1,1,1, cred_flags). Se añadió la misma llamada en
+module init tras wait_for_completion (1,1,1 sentinel de root en DEFEX), y se
+ignoró SIGPIPE/unbuffered stdout en el PoC.
+
+Se descargó la versión previa con `poc_capmod --write-caps --unload-mod
+mod_kdp_root` (logs/poc_unload_old_kdp_20261219-182049.txt): delete_module
+ret=0 errno=0, still_loaded=0 (también valida CAP_SYS_MODULE/delete_module).
+
+Prueba final (logs/poc_kdp_root_v2_20261219-182055.txt):
+  slide=0xa8000 (KASLR runtime; los parámetros usan slide actual)
+  kdp params:
+    prepare_ro_creds_addr=0xffffffc010ffb630 (0x10f53630+slide)
+    kdp_assign_pgd_addr  =0xffffffc010ffbc28 (0x10f53c28+slide)
+    put_cred_addr        =0xffffffc010ffb380 (0x10f53380+slide)
+    get_task_creds_addr  =0xffffffc0108643f4 (0x107bc3f4+slide)
+    set_task_creds_addr  =0xffffffc010864588 (0x107bc588+slide)
+  child finit_module(/data/local/tmp/mod_kdp_root.ko): ret=0 errno=0
+  /proc/modules: mod_kdp_root 24576 0 - Live 0x0000000000000000 (O)
+  after mod: child uid=0 euid=0 CapEff=0x3fffffffff
+  after mod caps:
+    CapInh 0, CapPrm 0x0000003fffffffff, CapEff 0x0000003fffffffff,
+    CapBnd 0x0000003fffffffff, CapAmb 0
+  child exit status=0
+  getenforce=Permissive; uptime sin reset; sin panic.
+
+6. ESTADO FINAL Y PENDIENTES
+----------------------------
+- Dispositivo estable, SELinux Permissive (se deja así, no se restaura
+  Enforcing), módulos en memoria: mod_kdp_root y mod_test (ambos efímeros,
+  se pierden al reboot). Sin cambios persistentes ni escrituras a /system.
+- Logrado: uid=0/euid=0 + todas las caps mediante CAP_SYS_MODULE → módulo
+  KDP-compatible. No se dejó una shell root abierta: el hijo salió tras
+  verificar. Para shell efímera basta añadir en el hijo un comando que
+  ejecute /system/bin/sh tras la carga (con uid=0 y cred RO KDP válida;
+  DEFEX ya sincronizado) — no se probó en esta sesión por no ser parte de
+  las tareas 1–6.
+- Nota de riesgo: cualquier repetición debe respetar la regla de no reintentar
+  tras panic. El módulo actual no usa live text patching ni toca RKP.

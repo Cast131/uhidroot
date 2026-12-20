@@ -1,0 +1,273 @@
+Sesión 10 — Verificar root con SELinux Enforcing y fds abiertos tras el cambio de cred (2026-12-19)
+====================================================================================================
+
+RESUMEN CORTO
+-------------
+- Los fds abiertos DESPUÉS del cambio de cred (uid=0, SID u:r:kernel:s0) SÍ
+  son usables con SELinux Enforcing en lo que respecta al propio fd:
+    * fd de archivo abierto antes de Enforcing → escrituras builtin OK
+      (`setret=0`, `=== POST ===`, `DONE` aparecen en root_out.txt).
+    * lecturas de /proc/self/status y /sys/fs/selinux/enforce vía builtins OK
+      bajo Enforcing (Uid/Gid=0, CapEff/CapPrm/CapBnd=0x3fffffffff).
+    * PTY nuevo abierto tras el cambio de cred → prompt y E/S interactiva de
+      builtins OK bajo Enforcing (`PTY_START`, `builtin_ok`).
+- PERO Enforcing sigue rompiendo la funcionalidad de shell/daemon por
+  denegaciones de política SELinux del dominio `u:r:kernel:s0`:
+    * exec de binarios de /system/bin (`id`, `getenforce`, `cat`, `ls`,
+      `grep`, `sed`) → falla rc=127 "inaccessible or not found".
+    * crear/abrir archivos en /data/local/tmp bajo Enforcing →
+      "Permission denied" (EACCES) (tanto crear root_out_enf.txt como abrir
+      s10_fd2.sh para lectura).
+    * escribir `0` en /sys/fs/selinux/enforce bajo Enforcing → EACCES
+      (write_enforce(0) rc=-13); no se puede revertir desde dentro con
+      Enforcing activo.
+- Veredicto: Enforcing es compatible con root de forma PARCIAL (fds
+  pre-abiertos, /proc, /sysfs, allocs/syscalls, builtins del shell, PTY E/S)
+  pero NO con una shell/daemon funcional que ejecute binarios externos o
+  acceda a shell_data_file. Para uso normal, el diseño actual sigue
+  necesitando Permissive (o un dominio SELinux su/ksu permitido).
+- Tarea 3 (shell desde kworker): NO viable / no implementada. Un kworker
+  tiene el mismo SID u:r:kernel:s0 (init_cred) y por tanto las mismas
+  denegaciones de exec/shell_data_file. Además CONFIG_STATIC_USERMODEHELPER=y
+  con path fijo /system/bin/umh/usermode-helper-replica que NO existe en el
+  dispositivo; call_usermodehelper_setup/exec están exportados pero usan ese
+  path. kernel_execve no está exportado y tampoco cambiaría el SID.
+
+ENTORNO / FLUJO
+---------------
+- Slide usado: 0xa8000 en todas las ejecuciones (mismo boot que Sesión 8/9;
+  el PoC lo recalcula con el leak en runtime; no hardcodeado).
+- SELinux al comenzar cada prueba: Permissive (revertido en Sesión 9).
+- Por estar ya cargados mod_kdp_root/9/10/11..., se compilaron variantes
+  nuevas con mismo código/params/DEFEX sync:
+    mod_kdp_root11.ko → primer test fd nuevo (shell + exec >root_out.txt)
+    mod_kdp_root12.ko → test builtins refinado
+    mod_kdp_root13.ko → intento ejecutar helper /data/local/tmp/pty_test
+                       (el helper fue terminado, shell exit status=-1; sin
+                       panic; probablemente DEFEX al exec desde shell_data_file)
+    mod_kdp_root14.ko → test PTY integrado en el hijo de poc_capmod
+- poc_capmod actualizado (builds/poc_capmod, 114,792 B) con opciones:
+    --shell / --shell-cmd CMD (Sesión 9)
+    --pty-test (nuevo, Sesión 10): orden 'P' al hijo, ejecuta
+      child_pty_enforce_test() en el propio hijo (sin exec intermedio).
+
+TAREA 1a — PRIMER TEST DE FD NUEVO
+----------------------------------
+Flujo: leak+slide → write selinux_enforcing=0 (Permissive) → cap-only →
+finit_module mod_kdp_root11 → uid=0 → shell root (`--shell-cmd`) ejecuta:
+  exec >/data/local/tmp/root_out.txt 2>&1   # fd nuevo abierto tras cred
+  ... id/getenforce/caps (PRE, Permissive)
+  echo 1 > /sys/fs/selinux/enforce          # setret=0 (activa Enforcing)
+  ... getenforce/id/sed/cat/ls/echo DONE (POST)
+  echo 0 > /sys/fs/selinux/enforce
+
+Logs: logs/poc_newfd_enforcing_s10_20261219-190922.txt,
+      logs/s10_root_out.txt (copia del archivo del dispositivo)
+
+Archivo /data/local/tmp/root_out.txt (crudo, extracto):
+  === PRE ===
+  uid=0(root) gid=0(root) groups=0(root) context=u:r:kernel:s0
+  Permissive
+  Uid:	0	0	0	0
+  Gid:	0	0	0	0
+  CapInh:	0000000000000000
+  CapPrm:	0000003fffffffff
+  CapEff:	0000003fffffffff
+  CapBnd:	0000003fffffffff
+  CapAmb:	0000000000000000
+  u:r:kernel:s0 l-wx------ 1 root root 64 2026-12-19 19:09 /proc/self/fd/1 -> /data/local/tmp/root_out.txt
+  setret=0
+  === POST ===
+  /system/bin/sh: getenforce: inaccessible or not found
+  /system/bin/sh: id: inaccessible or not found
+  /system/bin/sh: sed: inaccessible or not found
+  /system/bin/sh: cat: inaccessible or not found
+  /system/bin/sh: ls: inaccessible or not found
+  DONE
+  /system/bin/sh: getenforce: inaccessible or not found
+  revert=1 final=
+
+Observaciones: `setret=0`, `=== POST ===` y `DONE` fueron escritos por
+builtins del shell DESPUÉS de activar Enforcing en el fd1 abierto tras el
+cambio de cred (root_out.txt) → el fd nuevo funciona. Los ejecutables
+externos fallaron (messaging de mksh) y el `echo 0 > enforce` falló
+(revert=1), dejando Enforcing; se revirtió externamente con la escritura
+Sesión 5 (logs/selinux_off_s10_after_fdtest_20261219-190940.txt).
+
+TAREA 1b — TEST REFINADO SOLO CON BUILTINS
+------------------------------------------
+Flujo igual con mod_kdp_root12 y script que tras `echo 1 > enforce` usa solo
+builtins para leer /sys/fs/selinux/enforce, /proc/self/status (redirección
+`while read ... < /proc/self/status`), intenta crear root_out_enf.txt, abrir
+s10_fd2.sh, y ejecutar id/getenforce/ls/cat.
+
+Logs: logs/poc_newfd_builtins_s10_20261219-191046.txt,
+      logs/s10_root_out.txt (sobrescrito; contenido final)
+
+Contenido crudo final de root_out.txt:
+  === PRE ===
+  uid=0(root) gid=0(root) groups=0(root) context=u:r:kernel:s0
+  Permissive
+  setret=0
+  === POST builtins ===
+  enf_read_rc=1 enf=1
+  Uid:	0	0	0	0
+  Gid:	0	0	0	0
+  CapInh:	0000000000000000
+  CapPrm:	0000003fffffffff
+  CapEff:	0000003fffffffff
+  CapBnd:	0000003fffffffff
+  CapAmb:	0000000000000000
+  status_rc=0 lines=7
+  /system/bin/sh: can't create /data/local/tmp/root_out_enf.txt: Permission denied
+  newfile_rc=1
+  /system/bin/sh: can't open /data/local/tmp/s10_fd2.sh: Permission denied
+  read_script_rc=1 line=
+  /system/bin/sh: id: inaccessible or not found
+  id_rc=127
+  /system/bin/sh: getenforce: inaccessible or not found
+  getenforce_rc=127
+  /system/bin/sh: ls: inaccessible or not found
+  ls_rc=127
+  /system/bin/sh: cat: inaccessible or not found
+  cat_rc=127
+  revert_rc=1
+  DONE
+
+Interpretación:
+  - La lectura de /proc/self/status mediante builtins (redirección/read) bajo
+    Enforcing funcionó: Uid/Gid 0, CapEff/CapPrm/CapBnd full (7 líneas).
+  - La lectura de /sys/fs/selinux/enforce devolvió val=1 (enf_read_rc=1 es
+    el retorno de `read` de mksh por EOF sin newline; el dato llegó).
+  - Crear un archivo nuevo en /data/local/tmp bajo Enforcing → EACCES.
+  - Abrir un archivo existente en /data/local/tmp para leer bajo Enforcing →
+    EACCES.
+  - Ejecutar binarios externos (/system/bin/toybox, etc.) → fallo rc=127
+    (mksh "inaccessible or not found").
+  - Escribir `0` en /sys/fs/selinux/enforce bajo Enforcing → rc=1 (fallo).
+  - De nuevo dispositivo quedó Enforcing hasta reversión externa
+    (logs/selinux_off_s10_after_fd2_20261219-191116.txt).
+
+TAREA 2 — PTY NUEVO TRAS CAMBIO DE CRED
+---------------------------------------
+Primer intento con helper /data/local/tmp/pty_test lanzado desde el shell
+root: el proceso shell terminó con señal (poc: `shell exit status=-1`), sin
+log ni panic, probablemente DEFEX al hacer exec de un binario en
+shell_data_file con SID kernel. (logs/poc_pty_enforcing_s10_20261219-191227.txt)
+
+Se integró el test PTY en el propio hijo C del PoC (`--pty-test`, función
+child_pty_enforce_test en caponly.c) y se usó mod_kdp_root14:
+  - abre /data/local/tmp/pty_log.txt con SID kernel tras el cambio de cred;
+  - posix_openpt/grantpt/unlockpt/ptsname_r/open(slave);
+  - fork: hijo setsid+TIOCSCTTY+dup2(slave,0/1/2)+execve("/system/bin/sh",
+    {"sh","-i"}) mientras Permissive;
+  - captura prompt inicial;
+  - escribe "1" a /sys/fs/selinux/enforce;
+  - envía por master: `echo PTY_START; echo builtin_ok; id; ... getenforce;
+    ... cat /proc/self/status | grep -E 'Uid|Gid|Cap'; ... exit`;
+  - lee master y escribe resultado en pty_log.txt;
+  - intenta escribir "0" a enforce y lee estado final.
+
+Logs: logs/poc_pty_integrated_s10_20261219-191343.txt,
+      logs/s10_pty_log.txt (copia del dispositivo)
+
+Salida cruda de pty_log.txt:
+  === pty_test pid=28958 uid=0 euid=0 ===
+  attr rc=14 [u:r:kernel:s0]
+  master=54 slave_name=/dev/pts/0
+  slave=55
+  fork pid=28960 errno=0
+  PROMPT_PERMISSIVE(19):[:/data/local/tmp # ]
+  write_enforce(1) rc=0
+  read_enforce rc=1 val=[1]
+  write_master_under_enforcing n=161 errno=0
+  PTY_OUT[716]:[echo PTY_START; ... (eco del terminal/pty) ...
+  PTY_START
+  builtin_ok
+  ]
+  PTY_OUT[124]:[/system/bin/sh: id: inaccessible or not found
+  id_rc=127
+  /system/bin/sh: getenforce: inaccessible or not found
+  ge_rc=127
+  ]
+  PTY_OUT[48]:[/system/bin/sh: cat: inaccessible or not found
+  ]
+  PTY_OUT[49]:[/system/bin/sh: grep: inaccessible or not found
+  ]
+  PTY_OUT[21]:[cat_rc=127
+  PTY_END
+  ]
+  master_read n=-1 errno=5
+  pty_total_bytes=958
+  waitpid=28960 status=0
+  write_enforce(0) rc=-13
+  write_enforce(0) errno=13 (Permission denied)
+  final_read_enforce rc=1 val=[1]
+  === END pty_test ===
+
+Interpretación:
+  - PTY nuevo abierto tras cred change funciona bajo Enforcing: escritura y
+    lectura por master OK, prompt interactivo `:/data/local/tmp #`, eco de
+    terminal, builtins (`echo`) producen salida, shell sigue vivo y sale
+    limpiamente con `exit`.
+  - Los binarios externos (`id`, `getenforce`, `cat`, `grep`) siguen fallando
+    con rc=127 bajo Enforcing (mismo motivo: política para SID kernel).
+  - Escribir enforce=0 bajo Enforcing falla con EACCES (-13); el dispositivo
+    queda Enforcing hasta reversión externa
+    (logs/selinux_off_s10_after_pty_20261219-191411.txt).
+
+TAREA 3 — EVALUACIÓN DE SHELL DESDE KWORKER
+-------------------------------------------
+No implementada: evaluación de viabilidad negativa.
+  1. Un kworker/UMH arranca con init_cred (SID u:r:kernel:s0), el mismo SID
+     que el shell root actual. Los fallos observados bajo Enforcing no son
+     solo de ownership de fds: el dominio kernel no puede ejecutar binarios
+     de /system/bin (rc=127) ni crear/abrir ficheros en /data/local/tmp
+     (EACCES). Un shell creado por kworker tendría las mismas denegaciones.
+  2. CONFIG_STATIC_USERMODEHELPER=y fuerza el path
+     /system/bin/umh/usermode-helper-replica, que NO existe en el dispositivo
+     (ls: No such file or directory). call_usermodehelper_setup/exec están
+     exportados pero inútiles con ese path fijo ausente.
+  3. Lanzar /system/bin/sh desde un kthread requeriría kernel_execve (no
+     exportado; además heredaría SID kernel) o UMH; y el proceso resultante
+     carecería de terminal/fds útiles salvo que se le construya un PTY/pipe
+     propio de kernel SID (posible, pero no elimina las denegaciones de
+     exec/file de la política).
+  Conclusión: no es una alternativa para lograr shell funcional bajo
+  Enforcing; la limitación es el dominio SELinux u:r:kernel:s0, no el
+  contexto de spawn. Para Enforcing real haría falta un dominio su/ksu con
+  política que permita exec y acceso a datos (como KernelSU), o modificar
+  la política SELinux (no persistente). Con lo actual: Permissive requerido
+  para shell/daemon funcional.
+
+VEREDICTO E IMPLICACIONES AUTO-CARGADOR
+----------------------------------------
+- ¿Enforcing compatible con root si los fds se abren tras el cambio de cred?
+  PARCIALMENTE: los fds nuevos (archivo pre-abierto, PTY, /proc, /sysfs) y
+  builtins funcionan; root uid=0/caps full se mantiene. Pero Enforcing
+  bloquea:
+    * exec de binarios de /system/bin,
+    * crear/abrir ficheros en /data/local/tmp (shell_data_file),
+    * escribir enforce para revertir desde el propio root.
+- Un daemon que solo use syscalls con fds pre-abiertos podría sobrevivir en
+  Enforcing, pero no podrá lanzar herramientas ni acceder a ficheros de
+  shell_data_file; para auto-loader (que necesita permiso para cargar módulos
+  finit_module bajo cap hook/finit policies y lanzar acciones) no basta.
+- Auto-loader: tras cada boot Enforcing + slide nuevo; debe leak slide en
+  runtime, escribir selinux_enforcing=0 (global 0xffffffc013449414+slide) o
+  el hook capable deniega CAP_SYS_MODULE; cargar módulo KDP con direcciones
+  link+slide y DEFEX sync; para shell/daemon funcional dejar Permissive (o
+  portar dominio SELinux su/ksu). Si se activa Enforcing, la reversión a
+  Permissive debe hacerse desde fuera del dominio root (primitiva UAF o
+  proceso no-kernel), no desde el shell root (EACCES al abrir/escribir
+  enforce).
+
+ESTADO FINAL DEL DISPOSITIVO
+----------------------------
+- SELinux: Permissive (revertido; logs/selinux_off_s10_after_pty_...).
+- Sin panic ni reboot; uptime continuo (~2h10m).
+- Sin procesos root/poc_capmod/system sh abiertos.
+- Módulos en memoria (sin rmmod, pendiente de confirmación):
+  mod_kdp_root14, mod_kdp_root13, mod_kdp_root12, mod_kdp_root11,
+  mod_kdp_root10, mod_kdp_root9, mod_kdp_root, mod_test.
+- Sin cambios persistentes ni escrituras a /system, /vendor o particiones.

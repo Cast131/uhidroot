@@ -1,0 +1,26 @@
+Enforcing
+[+] worker.func(CFI thunk) = 0xffffffc01186bc94
+[+] slide = 0xa8000
+[+] cred trace site low21 = 0x1d8d74 / 0x1d8c40
+[+] path /sys/kernel/tracing/events/kmem/rss_stat/trigger
+[+] path /sys/kernel/tracing/per_cpu/cpu0/trace_pipe_raw
+[+] path /sys/kernel/tracing/tracing_on
+[+] stalled victim pid=16693 etid=16694
+[+] exec stalled in de_thread (leader at PTRACE_EVENT_EXIT)
+[t] type=233 site=0xffffffc0103d8d74 req=0xa8 ptr=0xffffff813aff46c0
+[*] trace: pidhit=20 typehit=20 reqhit=1 sitehit=1 ptrs=1
+[*]   cand 1 = 0xffffff813aff46c0 (count=1)
+[+] bprm->cred (normal, writable) = 0xffffff813aff46c0
+[+] cap-only patch: fixed words at +0x36/+0x3a/+0x3e (no id writes)
+[*] fixed @ 0xffffff813aff46f6 try 1: sw=1 nv=1
+[*] fixed @ 0xffffff813aff46fa try 1: sw=1 nv=1
+[*] fixed @ 0xffffff813aff46fe try 1: sw=1 nv=1
+[+] caps planted in bprm->cred (identity untouched)
+[+] child hello (exec completed)
+[+] child uid=2000 euid=2000 gid=2000 egid=2000
+[+] child caps: CapInh:	0000000000000000 CapPrm:	0005000000000000 CapEff:	0005000e0005000e CapBnd:	000000000000000e CapAmb:	0000000000000000 
+[+] child uid=2000 euid=2000 CapEff=0x5000e0005000e
+[+] child exit status=0
+RUN_RC=0
+---
+Enforcing
