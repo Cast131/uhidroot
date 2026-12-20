@@ -1,124 +1,130 @@
-# Timeline of the 13 research sessions
+# Cronología de las 13 sesiones de investigación
 
-All sessions were conducted on 2026-12-19 on an owned SM-G990U3 running
-Android 16 / One UI 8, kernel 5.4.289-qgki, build `G990U3UESOIZK2`. The
-work was done in a private lab repository; the public repository contains
-sanitized sources, analysis notes, selected raw logs, and UI screenshots.
+Todas las sesiones se realizaron el 2026-12-19 en un SM-G990U3 propio con
+Android 16 / One UI 8, kernel 5.4.289-qgki, build `G990U3UESOIZK2`. El
+trabajo se hizo en un repositorio de laboratorio privado; el repositorio
+público contiene fuentes sanitizadas, notas de análisis, logs crudos
+seleccionados y capturas de la UI.
 
-| Session | Focus | Outcome |
+| Sesión | Enfoque | Resultado |
 |---:|---|---|
-| 1 | Environment and reconnaissance | Tool inventory, ADB surface, SELinux/config checks, shallow clones of community repos, firmware search |
-| 2 | Kernel extraction and symbols | Extracted `kernel.elf` from `boot.img.lz4`, rebuilt kallsyms, installed `vmlinux-to-elf`, `lz4`, NDK r30 |
-| 3 | Wacom/HID analysis | Base validation, identified inlined Wacom paths and `uhid_device_add_worker` symbols; no separate `hid_wacom` module in vendor ramdisk |
-| 4 | CVE-2026-98499 5.4 leak | Ported the wacom OOB read; found 5.4 `uhid_device` offsets (indices 1096/1097, 2284/2285) and the CFI-thunk slide calculation |
-| 5 | CVE-2026-99491 5.4 write | Ported the UAF/skb-spray/input_dev write; identified 5.4 `input_dev` offsets and Samsung's global `selinux_enforcing`; first Permissive switch |
-| 6-bis | Tracefs oracle + first KDP attempt | Repaired tracefs `rss_stat` trigger; discovered KDP converts creds to read-only EL2-protected objects; double-lease identity patch caused a reboot and was not retried |
-| 7 | KDP bypass analysis | Rejected usermode-helper forging; proved capability-only `bprm->cred` patch (`CapEff=0x0005000e0005000e`) avoids EL2 identity panic; KernelSU lacks 5.4 build; planned minimal KDP module |
-| 8 | Minimal KDP module | Acquired Samsung 5.4.289 source + OIZK2 delta; built module on macOS with NDK clang 21; reconstructed MODVERSIONS CRCs from `kernel.elf`; verified CFI type IDs; `mod_kdp_root` produced `uid=0` with full caps using `prepare_ro_creds` + `kdp_assign_pgd` + DEFEX sync |
-| 9 | Root shell + Enforcing trial | Ephemeral root shell works under Permissive; Enforcing kills stdio/operations because root cred SID is `u:r:kernel:s0` while inherited fds are `u:r:shell:s0`; reverted to Permissive |
-| 10 | Enforcing with fresh fds/PTY | New fds opened after cred change allow I/O, `/proc`, `/sysfs`, builtins, and PTY traffic under Enforcing, but exec of system binaries fails (rc 127), `/data/local/tmp` creation gets `EACCES`, and `echo 0 > enforce` gets `EACCES`; kworker/usermode-helper route not viable |
-| 11 | Boot-time auto-trigger | Shizuku-Next starts at boot over wireless debugging (no Samsung FOTA agent on device); custom `BootRoot` app starts via `BOOT_COMPLETED` → foreground service → Shizuku shell → `auto_root_cmd.sh`; first successful auto-root in ~54 s; fixed evdev timeouts, broadcast lifetime, and Android 16 incremental-install system_server crashes |
-| 12 | Auto-root polish and rollback | Added BootRoot toggle (`auto_root_enabled`), status/log UI, Run now, and idempotent `uninstall_all.sh`; verified toggle OFF+reboot skip, Run now, toggle ON+reboot; full destructive uninstall left pending owner confirmation |
-| 13 | Material 3 Expressive UI | Migrated BootRoot to Gradle 8.14/AGP 8.11.1 with Material 1.14.0, `Theme.Material3Expressive.DynamicColors`, loading indicator, Snackbars, spring motion, log dialog with Copy, and dynamic color; verified tests again and captured UI screenshots |
+| 1 | Entorno y reconocimiento | Inventario de herramientas, superficie ADB, comprobaciones de SELinux/config, clones shallow de repos de la comunidad, búsqueda de firmware |
+| 2 | Extracción del kernel y símbolos | Extracción de `kernel.elf` desde `boot.img.lz4`, reconstrucción de kallsyms, instalación de `vmlinux-to-elf`, `lz4` y NDK r30 |
+| 3 | Análisis Wacom/HID | Validación de base, identificación de rutas Wacom inlined y símbolos de `uhid_device_add_worker`; no hay módulo `hid_wacom` separado en vendor ramdisk |
+| 4 | Leak 5.4 de CVE-2026-98499 | Port del OOB read de Wacom; offsets 5.4 de `uhid_device` (índices 1096/1097, 2284/2285) y cálculo del slide con thunk CFI |
+| 5 | Escritura 5.4 de CVE-2026-99491 | Port de la UAF/escritura con spray de skb y `input_dev`; offsets 5.4 de `input_dev` y global `selinux_enforcing` de Samsung; primer cambio a Permissive |
+| 6-bis | Oráculo tracefs + primer intento KDP | Reparación del trigger tracefs `rss_stat`; descubrimiento de que KDP convierte las creds en objetos read-only protegidos por EL2; el parche de identidad con doble lease provocó reinicio y no se reintentó |
+| 7 | Análisis del bypass KDP | Descartado el forging de usermode-helper; demostrado el parche capability-only de `bprm->cred` (`CapEff=0x0005000e0005000e`) que evita el panic de identidad de EL2; KernelSU no tiene build 5.4; plan de módulo KDP mínimo |
+| 8 | Módulo KDP mínimo | Obtención del árbol 5.4.289 de Samsung + delta OIZK2; build del módulo en macOS con NDK clang 21; reconstrucción de CRCs MODVERSIONS desde `kernel.elf`; verificación de IDs CFI; `mod_kdp_root` produjo `uid=0` con caps completas mediante `prepare_ro_creds` + `kdp_assign_pgd` + sync DEFEX |
+| 9 | Shell root + prueba Enforcing | Shell root efímera funciona en Permissive; Enforcing mata stdio/operaciones porque el SID de la cred root es `u:r:kernel:s0` y los fds heredados son de `u:r:shell:s0`; se revirtió a Permissive |
+| 10 | Enforcing con fds/PTY nuevos | Fds nuevos abiertos tras el cambio de cred permiten I/O, `/proc`, `/sysfs`, builtins y tráfico PTY en Enforcing, pero exec de binarios del sistema falla (rc 127), crear archivos en `/data/local/tmp` da `EACCES` y `echo 0 > enforce` da `EACCES`; la ruta kworker/usermode-helper no es viable |
+| 11 | Auto-trigger en boot | Shizuku-Next arranca en boot con wireless debugging (no hay agente FOTA de Samsung en el dispositivo); la app `BootRoot` arranca por `BOOT_COMPLETED` → foreground service → shell de Shizuku → `auto_root_cmd.sh`; primer auto-root exitoso en ~54 s; corregidos timeouts de evdev, vida del broadcast y crashes de `system_server` por instalación incremental en Android 16 |
+| 12 | Pulido y rollback del auto-root | Añadidos toggle (`auto_root_enabled`), UI de estado/log, Run now y `uninstall_all.sh` idempotente; verificados toggle OFF+reinicio (sin cadena), Run now y toggle ON+reinicio; desinstalación destructiva completa pendiente de confirmación del propietario |
+| 13 | UI Material 3 Expressive | Migración de BootRoot a Gradle 8.14/AGP 8.11.1 con Material 1.14.0, `Theme.Material3Expressive.DynamicColors`, loading indicator, Snackbars, animaciones spring, diálogo de log con Copy y color dinámico; pruebas repetidas y capturas de UI |
 
-## Key milestones in detail
+## Hitos clave en detalle
 
-### Session 4 — Leak port
+### Sesión 4 — Port del leak
 
-The first 6.12-based PoC expected `uhid + 88 + 4*idx` and a 2 MB-aligned
-slide. On 5.4 the `uhid_device` layout moved (`input2.data` at `uhid+0x46`,
-`input_buf` at `uhid+0x40`), so the same calculation is `uhid + 72 + 4*idx`.
-`waitq.head.next` is at `uhid+0x1168`; `worker.func` is at `uhid+0x23f8`.
-The actual value stored in `worker.func` is the CFI thunk
-`uhid_device_add_worker.cfi_jt`; computing the slide against the thunk
-makes it 4 KB-aligned rather than 2 MB-aligned. First leak:
-`worker.func = 0xffffffc01181bc94`, `slide = 0x58000`.
+El primer PoC, basado en 6.12, esperaba `uhid + 88 + 4*idx` y un slide
+alineado a 2 MB. En 5.4 el layout de `uhid_device` cambia
+(`input2.data` en `uhid+0x46`, `input_buf` en `uhid+0x40`), así que el mismo
+cálculo es `uhid + 72 + 4*idx`. `waitq.head.next` está en `uhid+0x1168`;
+`worker.func` está en `uhid+0x23f8`. El valor real almacenado en
+`worker.func` es el thunk CFI `uhid_device_add_worker.cfi_jt`; calcular el
+slide contra el thunk lo deja alineado a 4 KB en lugar de 2 MB. Primer
+leak: `worker.func = 0xffffffc01181bc94`, `slide = 0x58000`.
 
-### Session 5 — Write port
+### Sesión 5 — Port de la escritura
 
-The 99491 UAF write was ported with 5.4 `input_dev` offsets:
-`num_vals=1512`, `max_vals=1516`, `vals=1520` (8 bytes lower than the 5.15
-reference). The initial target `selinux_state+1` did not affect
-`getenforce`; disassembly showed the Samsung build consults the global
-`selinux_enforcing` at `0xffffffc013449414 + slide`. A write to that
-address changed `getenforce` from `Enforcing` to `Permissive` without a
+La escritura UAF de 99491 se portó con offsets 5.4 de `input_dev`:
+`num_vals=1512`, `max_vals=1516`, `vals=1520` (8 bytes menos que la
+referencia 5.15). El objetivo inicial `selinux_state+1` no afectaba a
+`getenforce`; el desensamblado mostró que el build de Samsung consulta el
+global `selinux_enforcing` en `0xffffffc013449414 + slide`. Una escritura
+en esa dirección cambió `getenforce` de `Enforcing` a `Permissive` sin
 panic.
 
-### Session 6-bis — KDP discovery and the panic boundary
+### Sesión 6-bis — Descubrimiento de KDP y frontera del panic
 
-Tracefs showed `prepare_creds` allocations, but writing `+0x10` of the
-candidate did not change `geteuid()`. Disassembly revealed that
-`commit_creds`, `copy_creds`, and `override_creds` route through
-`prepare_ro_creds` when KDP is enabled and install a read-only credential.
-An attempt to patch uid/euid via a double-lease `execve` ended in a full
-device reboot; consistent with the S24U research, the EL2 identity check
-rejects uid>1000 → 0 transitions. The experiment was stopped and not
-retried.
+Tracefs mostraba asignaciones de `prepare_creds`, pero escribir `+0x10` en
+el candidato no cambiaba `geteuid()`. El desensamblado reveló que
+`commit_creds`, `copy_creds` y `override_creds` pasan por
+`prepare_ro_creds` cuando KDP está activo e instalan una credencial
+read-only. Un intento de parchear uid/euid mediante `execve` con doble
+lease terminó en un reinicio completo del dispositivo; consistente con la
+investigación de S24U, el chequeo de identidad de EL2 rechaza
+transiciones uid>1000 → 0. El experimento se detuvo y no se reintentó.
 
-### Session 7 — Capability-only pivot
+### Sesión 7 — Pivote capability-only
 
-Keeping uid/gid/euid/egid at 2000 and patching only capability words in
-`bprm->cred` (three overlapping fixed words at `+0x36/+0x3a/+0x3e`) gave
-`CapEff=0x0005000e0005000e`, `CapBnd=0x0e`, including `CAP_SYS_MODULE`.
-The stall used `ptrace(PTRACE_O_TRACEEXIT)` in `de_thread()` rather than
-leases. The child survived KDP/EL2 with no panic.
+Mantener uid/gid/euid/egid en 2000 y parchear solo las palabras de
+capabilities en `bprm->cred` (tres palabras fijas solapadas en
+`+0x36/+0x3a/+0x3e`) dio `CapEff=0x0005000e0005000e`, `CapBnd=0x0e`,
+incluyendo `CAP_SYS_MODULE`. El stall usó `ptrace(PTRACE_O_TRACEEXIT)` en
+`de_thread()` en lugar de leases. El hijo sobrevivió a KDP/EL2 sin panic.
 
-### Session 8 — Minimal KDP module
+### Sesión 8 — Módulo KDP mínimo
 
-Samsung's full 5.4.289 source plus the OIZK2 delta was compiled on macOS
-with NDK clang 21. `Module.symvers` CRCs were reconstructed from
-`kernel.elf` `__kcrctab`, and the CFI type IDs for `FivE` and
-`work_func_t` matched the device kernel. `mod_test` loaded only after
-SELinux was Permissive. `mod_kdp_root` ran `prepare_creds` in a root
-kworker, called `prepare_ro_creds(rw, 0, target)`, installed the RO cred
-at `task+0x800/0x808`, called `kdp_assign_pgd(target)`, and synchronized
-DEFEX with `get_task_creds`/`set_task_creds(target, 1,1,1, flags)`. The
-child reached `uid=0` with all capabilities and exited cleanly.
+El árbol completo 5.4.289 de Samsung más el delta OIZK2 se compiló en
+macOS con NDK clang 21. Los CRCs de `Module.symvers` se reconstruyeron
+desde `__kcrctab` de `kernel.elf`, y los IDs de tipo CFI para `FivE` y
+`work_func_t` coincidieron con el kernel del dispositivo. `mod_test` cargó
+solo después de poner SELinux Permissive. `mod_kdp_root` ejecutó
+`prepare_creds` en un kworker root, llamó a
+`prepare_ro_creds(rw, 0, target)`, instaló la cred RO en `task+0x800/0x808`,
+llamó a `kdp_assign_pgd(target)` y sincronizó DEFEX con
+`get_task_creds`/`set_task_creds(target, 1,1,1, flags)`. El hijo llegó a
+`uid=0` con todas las capabilities y salió limpiamente.
 
-### Sessions 9–10 — Enforcing limits
+### Sesiones 9–10 — Límites de Enforcing
 
-Under Enforcing, the root credential's SELinux SID is `u:r:kernel:s0`
-while the inherited descriptors were opened by `u:r:shell:s0`; FD use is
-denied and the shell exits. Fresh descriptors opened after the cred
-change, `/proc` and `/sysfs` reads, builtins, and PTY I/O work under
-Enforcing, but `exec` of `/system/bin` binaries fails with rc 127,
-creating files under `/data/local/tmp` gets `EACCES`, and writing
-`/sys/fs/selinux/enforce` gets `EACCES`. A kworker/usermode-helper shell
-would have the same SID and is blocked further by
-`CONFIG_STATIC_USERMODEHELPER` pointing at a missing helper path.
+En Enforcing, el SID SELinux de la credencial root es `u:r:kernel:s0`
+mientras que los descriptores heredados fueron abiertos por
+`u:r:shell:s0`; se deniega el uso de fds y la shell sale. Descriptores
+nuevos abiertos tras el cambio de cred, lecturas de `/proc` y `/sysfs`,
+builtins y E/S por PTY funcionan en Enforcing, pero `exec` de binarios de
+`/system/bin` falla con rc 127, crear archivos en `/data/local/tmp` da
+`EACCES` y escribir `/sys/fs/selinux/enforce` da `EACCES`. Una shell por
+kworker/usermode-helper tendría el mismo SID y además está bloqueada por
+`CONFIG_STATIC_USERMODEHELPER` apuntando a una ruta inexistente.
 
-### Session 11 — Boot auto-trigger
+### Sesión 11 — Auto-trigger en boot
 
-The device lacks `com.sdet.fotaagent`, so Shizuku-Next cannot use the
-Samsung system-UID path. Shizuku-Next's wireless-debugging start-on-boot
-path works with a saved authorization and watchdog. `BootRoot` receives
-`BOOT_COMPLETED`, starts a `specialUse` foreground service to survive the
-broadcast timeout, waits for Shizuku, and runs
-`/data/local/tmp/auto_root_cmd.sh`. The first full boot ended in `uid=0`,
-`Permissive`, and `AUTO_ROOT_DONE` about 54 seconds after boot. Two
-important device-specific findings were recorded: incremental APK install
-crashed `system_server` (use `--no-incremental`), and boot-time evdev
-probes needed a longer 9-second timeout with retries.
+El dispositivo no tiene `com.sdet.fotaagent`, así que Shizuku-Next no puede
+usar la ruta de system UID de Samsung. La ruta de arranque con wireless
+debugging de Shizuku-Next funciona con autorización guardada y watchdog.
+`BootRoot` recibe `BOOT_COMPLETED`, inicia un foreground service
+`specialUse` para sobrevivir al timeout del broadcast, espera a Shizuku y
+ejecuta `/data/local/tmp/auto_root_cmd.sh`. El primer boot completo terminó
+en `uid=0`, `Permissive` y `AUTO_ROOT_DONE` unos 54 segundos después del
+arranque. Se registraron dos hallazgos específicos del dispositivo: la
+instalación incremental de APK rompía `system_server` (usar
+`--no-incremental`) y las sondas evdev del arranque necesitaban un timeout
+de 9 segundos con reintentos.
 
-### Session 12 — Toggle, log, and uninstall
+### Sesión 12 — Toggle, log y desinstalación
 
-BootRoot gained a persistent `auto_root_enabled` SharedPreferences switch,
-status/result display, Run now, View log, and Uninstall everything.
-Tests passed: OFF + reboot skipped the chain (Enforcing, no module, no
-log); Run now from a clean state produced uid=0 with a loading indicator;
-ON + reboot re-ran the auto-root. `scripts/uninstall_all.sh` is idempotent
-and syntax-checked, but the full destructive uninstall was left for an
-explicit owner decision.
+BootRoot añadió un switch persistente `auto_root_enabled` en
+SharedPreferences, visualización de estado/resultado, Run now, View log y
+Uninstall everything. Las pruebas pasaron: OFF + reinicio omitió la cadena
+(Enforcing, sin módulo, sin log); Run now desde un estado limpio produjo
+uid=0 con indicador de carga; ON + reinicio re-ejecutó el auto-root.
+`scripts/uninstall_all.sh` es idempotente y válido sintácticamente, pero la
+desinstalación destructiva completa quedó para una decisión explícita del
+propietario.
 
-### Session 13 — Material 3 Expressive
+### Sesión 13 — Material 3 Expressive
 
-The manual aapt2/javac build was replaced by a Gradle 8.14 / AGP 8.11.1
-project using Material Components 1.14.0, AppCompat 1.7.1, and core 1.16.0.
-The UI uses `Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar`,
-a centered MaterialToolbar, status card, MaterialSwitch, pill buttons,
-M3 Expressive LoadingIndicator, Snackbars, a scrollable log dialog with
-Copy, and spring animations. Tests repeated successfully, including a final
-auto-root reboot (about 52 s) and dynamic color change from blue/lavender
-to orange/gold after refreshing Samsung's color palette and recreating the
-Activity. A README, disclaimer, sanitized analysis, and public write-up
-preparation followed in Session 14.
+El build manual con aapt2/javac se reemplazó por un proyecto Gradle 8.14 /
+AGP 8.11.1 con Material Components 1.14.0, AppCompat 1.7.1 y core 1.16.0.
+La UI usa `Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar`,
+un MaterialToolbar centrado, tarjeta de estado, MaterialSwitch, botones
+pill, LoadingIndicator M3 Expressive, Snackbars, un diálogo de log con
+scroll y Copy, y animaciones spring. Las pruebas se repitieron con éxito,
+incluido un auto-root final en boot (unos 52 s) y el cambio de color
+dinámico de azul/lavanda a naranja/dorado tras refrescar la paleta de
+Samsung y recrear la Activity. En la Sesión 14 se preparó el README, el
+disclaimer, los análisis sanitizados y el writeup público; después se
+tradujo la documentación al español y se añadieron título y palabras clave
+para visibilidad.

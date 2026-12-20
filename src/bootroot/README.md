@@ -1,33 +1,34 @@
-# BootRoot (Android app)
+# BootRoot (app Android)
 
-Gradle project for `dev.local.bootroot`, a small Android 16 app that:
+Proyecto Gradle de `dev.local.bootroot`, una pequeña app de Android 16 que:
 
-- exposes a Material 3 Expressive UI with an `auto_root_enabled` switch,
-  Run now, View log, and Uninstall everything;
-- on `BOOT_COMPLETED` starts a `specialUse` foreground service which waits
-  for the Shizuku binder and runs `/data/local/tmp/auto_root_cmd.sh` as the
-  shell user via `Shizuku.newProcess`;
-- stores status in app-private SharedPreferences.
+- expone una UI Material 3 Expressive con switch `auto_root_enabled`,
+  Run now, View log y Uninstall everything;
+- en `BOOT_COMPLETED` inicia un foreground service `specialUse` que espera
+  el binder de Shizuku y ejecuta `/data/local/tmp/auto_root_cmd.sh` como
+  usuario `shell` mediante `Shizuku.newProcess`;
+- guarda el estado en SharedPreferences privadas de la app.
 
 ## Build
 
-Requirements: JDK 17, Android SDK platform 36, build-tools 36.0.0, Gradle
-8.14 (the wrapper is included). Copy `local.properties.example` to
-`local.properties` with your SDK path, then run:
+Requisitos: JDK 17, Android SDK platform 36, build-tools 36.0.0 y Gradle
+8.14 (el wrapper está incluido). Copia `local.properties.example` a
+`local.properties` con tu ruta del SDK y ejecuta:
 
 ```bash
 ./gradlew assembleRelease
 ```
 
-Signing is intentionally not configured. Create your own keystore locally
-(do not commit it or its passwords). The original release was signed with a
-private research keystore and installed with `adb install --no-incremental -r`
-because incremental install triggered system_server crashes on the test
-device.
+La firma no está configurada intencionalmente. Crea tu propia keystore
+local (no la subas al repo ni sus contraseñas). El release original se
+firmó con una keystore privada de investigación y se instaló con
+`adb install --no-incremental -r` porque la instalación incremental
+provocaba crashes de `system_server` en el dispositivo de prueba.
 
-The app requests `moe.shizuku.manager.permission.API_V23` and embeds
-`rikka.shizuku.ShizukuProvider`. Authorize the app in Shizuku-Next (or add
-`{"uid": <app uid>, "flags": 2, "packages": ["dev.local.bootroot"]}` to
-Shizuku's config) before relying on unattended boot execution. The scripts
-and helper paths used by the boot job are in `/data/local/tmp`; see
-`../../docs/writeup.md` and `../../scripts/uninstall_all.sh`.
+La app solicita `moe.shizuku.manager.permission.API_V23` e incluye
+`rikka.shizuku.ShizukuProvider`. Autoriza la app en Shizuku-Next (o añade
+`{"uid": <app uid>, "flags": 2, "packages": ["dev.local.bootroot"]}` a la
+configuración de Shizuku) antes de depender de la ejecución automática en
+boot. Los scripts y rutas auxiliares usados por el boot están en
+`/data/local/tmp`; consulta `../../docs/writeup.md` y
+`../../scripts/uninstall_all.sh`.

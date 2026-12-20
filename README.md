@@ -1,187 +1,204 @@
-# uhidroot — Samsung SM-G990U3 (Linux 5.4) root chain
+# Root en Galaxy S21 FE 5G (SM-G990U3) con Android 16 y bootloader bloqueado — 2 CVE, bypass de KDP y auto-root en cada arranque
 
-Research artifacts for an in-memory root chain on the Samsung SM-G990U3
-running Android 16 / One UI 8 and kernel 5.4.289-qgki. The chain combines
-the public Wacom HID bugs CVE-2026-98499 and CVE-2026-99491 with a minimal
-Samsung KDP-aware module, and re-applies itself at boot through
-Shizuku-Next and a small Android app called BootRoot.
+**Repositorio:** <https://github.com/Cast131/uhidroot>
 
-**Repository:** <https://github.com/Cast131/uhidroot>
+Guía técnica completa, writeup y fuentes sanitizadas de una cadena de root
+en memoria para el Samsung Galaxy S21 FE 5G (SM-G990U3) con Android 16 /
+One UI 8, kernel 5.4.289-qgki y bootloader bloqueado. Combina las
+vulnerabilidades públicas de Wacom CVE-2026-98499 y CVE-2026-99491 con un
+módulo mínimo compatible con KDP de Samsung, y se re-aplica en cada
+arranque mediante Shizuku-Next y una pequeña app Android llamada BootRoot.
 
-> **TL;DR:** Ephemeral in-memory root on SM-G990U3 with One UI 8 and a
-> locked bootloader, with Knox warranty bit remaining `0x0`; the root
-> process is re-established automatically on every boot. It is **not** a
-> classic persistent root and it requires SELinux Permissive after the run.
+**Palabras clave:** root Samsung Galaxy S21 FE, SM-G990U3, Android 16, One
+UI 8, kernel 5.4, bootloader bloqueado, Knox 0x0, CVE-2026-98499,
+CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
 
-## Status
+> **TL;DR:** Root efímero en memoria en SM-G990U3 con One UI 8 y bootloader
+> bloqueado, manteniendo Knox en `0x0`; el proceso root se vuelve a
+> establecer automáticamente en cada arranque. **No** es un root
+> persistente clásico y requiere SELinux en Permissive después de la
+> ejecución.
 
-| Item | Value |
+## Estado
+
+| Elemento | Valor |
 |---|---|
-| Device | Samsung SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
-| OS | Android 16 / One UI 8 |
+| Dispositivo | Samsung SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
+| SO | Android 16 / One UI 8 |
 | Kernel | `5.4.289-qgki-32192773-abG990U3UESOIZK2` |
 | Build | `G990U3UESOIZK2` |
-| Security patch level | 2026-11-05 |
-| Result | Ephemeral `uid=0` process with full 5.4 capabilities; automatic boot-time re-application (~50–65 s) |
-| Bootloader | Locked; no unlock used |
-| Knox warranty bit | `0x0` (unchanged) |
-| SELinux | Enforcing before run; Permissive after the chain (required for module load) |
-| `/system` / partitions | Not modified |
-| Tested on | One owned SM-G990U3 unit; not a universal exploit |
+| Parche de seguridad | 2026-11-05 |
+| Resultado | Proceso `uid=0` efímero con todas las capabilities de 5.4; re-aplicación automática en boot (~50–65 s) |
+| Bootloader | Bloqueado; no se usó desbloqueo |
+| Knox warranty bit | `0x0` (sin cambios) |
+| SELinux | Enforcing antes de ejecutar; Permissive después de la cadena (necesario para cargar el módulo) |
+| `/system` / particiones | Sin modificar |
+| Probado en | Una unidad SM-G990U3 propia; no es un exploit universal |
 
-## Requirements
+## Requisitos
 
-- An owned SM-G990U3 on the matching `G990U3UESOIZK2` / kernel 5.4.289-qgki
-  build. Do not run this on a device you do not own.
-- The device firmware for your own copy of `kernel.elf`/kallsyms extraction
-  (firmware and `kernel.elf` are **not** included).
-- Android NDK r30 (clang 21) or a compatible aarch64 Android clang wrapper;
-  LLVM `ld.lld`/`llvm-objcopy`/`llvm-objdump`/`llvm-nm`/`llvm-readelf` and
-  Python 3 for the leak/write PoCs.
-- Samsung's Linux 5.4.289 source tree plus the OIZK2 delta for building
-  `mod_kdp_root.ko` (the source tree is not redistributed here).
-- JDK 17, Android SDK platform 36, and build-tools 36.0.0 for the BootRoot
-  Gradle project (Gradle 8.14 wrapper included).
-- `adb`, and Shizuku-Next (`moe.shizuku.privileged.api`, v14.0.46-next
-  tested) for the boot-time shell context.
-- A way to run the PoCs as the `shell` user with access to `/dev/uhid` and
-  the tracefs `rss_stat` trigger (the standard shell uid 2000 groups on this
-  device provide both).
+- Un SM-G990U3 propio con el build `G990U3UESOIZK2` / kernel 5.4.289-qgki
+  correspondiente. No lo ejecutes en un dispositivo que no sea tuyo.
+- El firmware del dispositivo para extraer tu propia copia de `kernel.elf`
+  y kallsyms (el firmware y `kernel.elf` **no** se incluyen).
+- Android NDK r30 (clang 21) o un wrapper clang de Android aarch64
+  compatible; `ld.lld`/`llvm-objcopy`/`llvm-objdump`/`llvm-nm`/`llvm-readelf`
+  y Python 3 para los PoCs de leak/write.
+- El árbol fuente Linux 5.4.289 de Samsung más el delta OIZK2 para compilar
+  `mod_kdp_root.ko` (el árbol fuente no se redistribuye aquí).
+- JDK 17, Android SDK platform 36 y build-tools 36.0.0 para el proyecto
+  Gradle de BootRoot (wrapper de Gradle 8.14 incluido).
+- `adb`, y Shizuku-Next (`moe.shizuku.privileged.api`, v14.0.46-next
+  probado) para el contexto `shell` en el arranque.
+- Una forma de ejecutar los PoCs como usuario `shell` con acceso a
+  `/dev/uhid` y al trigger de tracefs `rss_stat` (los grupos estándar del
+  uid 2000 `shell` en este dispositivo tienen ambos).
 
-## How to reproduce (short version)
+## Cómo reproducir (versión corta)
 
-See [docs/writeup.md](docs/writeup.md) for the full technical paper and
-offset tables. The condensed sequence is:
+Consulta [docs/writeup.md](docs/writeup.md) para el paper técnico completo
+y las tablas de offsets. La secuencia resumida es:
 
-1. Extract `kernel.elf` and the symbols from your own firmware copy; verify
-   the link-time addresses for your build.
-2. Build `src/poc_leak_5.4` (`poc.c`) and confirm the leak of
-   `uhid_device` and the CFI-thunk KASLR slide from the shell domain.
-3. Build `src/poc_write_5.4` (`selinux_only.c`) and verify that writing the
-   Samsung global `selinux_enforcing` changes `getenforce` to Permissive.
-4. Build `mod_kdp_root.ko` against the matching 5.4.289 tree with exact
-   vermagic, reconstructed MODVERSIONS CRCs, CFI-compatible wrappers, and
-   the global stack-protector mode.
-5. Build `src/poc_capmod` (`caponly.c`); use it to obtain the
-   capability-only `bprm->cred` (including `CAP_SYS_MODULE`) and load the
-   module with runtime addresses; verify `uid=0` and full capabilities.
-6. Install Shizuku-Next and configure it for wireless-debugging start on
-   boot with start-on-boot and watchdog enabled (the Samsung FOTA agent is
-   absent on this model, so the system-UID start path is unavailable).
-7. Build and install `src/bootroot`, launch it once, and authorize it for
-   Shizuku access.
-8. Place `auto_root_cmd.sh`, `mod_kdp_root.ko`, and the built PoCs in
-   `/data/local/tmp`; test the chain with the app's **Run now** from a clean
-   Enforcing state first.
-9. Reboot with **Auto-root on boot** enabled; verify `getenforce` is
-   Permissive, `/proc/modules` contains `mod_kdp_root`, and
-   `/sdcard/auto_root_log.txt` ends with `uid=0(root)` and
+1. Extrae `kernel.elf` y los símbolos de tu propia copia del firmware;
+   verifica las direcciones de enlace de tu build.
+2. Compila `src/poc_leak_5.4` (`poc.c`) y confirma el leak de
+   `uhid_device` y del slide KASLR del thunk CFI desde el dominio `shell`.
+3. Compila `src/poc_write_5.4` (`selinux_only.c`) y verifica que escribir
+   el global `selinux_enforcing` de Samsung cambia `getenforce` a Permissive.
+4. Compila `mod_kdp_root.ko` contra el árbol 5.4.289 correspondiente con
+   vermagic exacto, CRCs de MODVERSIONS reconstruidos, wrappers compatibles
+   con CFI y modo global de stack protector.
+5. Compila `src/poc_capmod` (`caponly.c`); úsalo para obtener el `bprm->cred`
+   solo con capabilities (incluido `CAP_SYS_MODULE`) y cargar el módulo con
+   las direcciones de runtime; verifica `uid=0` y capabilities completas.
+6. Instala Shizuku-Next y configúralo para iniciar en boot mediante
+   wireless debugging, con start-on-boot y watchdog activados (el agente
+   FOTA de Samsung no existe en este modelo, así que la ruta de inicio con
+   system UID no está disponible).
+7. Compila e instala `src/bootroot`, ábrelo una vez y autorízalo para
+   Shizuku.
+8. Coloca `auto_root_cmd.sh`, `mod_kdp_root.ko` y los PoCs compilados en
+   `/data/local/tmp`; prueba primero la cadena con **Run now** desde un
+   estado limpio en Enforcing.
+9. Reinicia con **Auto-root on boot** activado y verifica que `getenforce`
+   es Permissive, que `/proc/modules` contiene `mod_kdp_root` y que
+   `/sdcard/auto_root_log.txt` termina con `uid=0(root)` y
    `AUTO_ROOT_DONE`.
-10. To remove the setup, review and run
-    [scripts/uninstall_all.sh](scripts/uninstall_all.sh) from a root shell
-    or with adb. It stops the app, uninstalls BootRoot and Shizuku-Next,
-    removes work files and grants, disables wireless debugging, clears the
-    relevant accessibility entry, attempts `rmmod`, and reboots.
+10. Para eliminar la configuración, revisa y ejecuta
+    [scripts/uninstall_all.sh](scripts/uninstall_all.sh) desde una shell
+    root o con adb. Detiene la app, desinstala BootRoot y Shizuku-Next,
+    elimina archivos de trabajo y grants, desactiva wireless debugging,
+    limpia la entrada de accesibilidad correspondiente, intenta `rmmod` y
+    reinicia.
 
-## How to undo
+## Cómo deshacer
 
-- **Temporary disable:** open BootRoot, switch **Auto-root on boot** off,
-  reboot, and verify `getenforce` is Enforcing, `mod_kdp_root` is absent
-  from `/proc/modules`, and `/sdcard/auto_root_log.txt` did not reappear.
-- **Full uninstall:** review and run `scripts/uninstall_all.sh`. The script
-  is idempotent and prints the status of every step; it ends with a reboot.
-  It supports `--no-reboot`. The full destructive uninstall was deliberately
-  left for an explicit device owner decision in the original research; a
-  verification checklist is in
+- **Desactivación temporal:** abre BootRoot, apaga **Auto-root on boot**,
+  reinicia y verifica que `getenforce` está en Enforcing, que
+  `mod_kdp_root` no aparece en `/proc/modules` y que
+  `/sdcard/auto_root_log.txt` no reaparece.
+- **Desinstalación completa:** revisa y ejecuta `scripts/uninstall_all.sh`.
+  El script es idempotente e imprime el estado de cada paso; termina con un
+  reinicio. Acepta `--no-reboot`. La desinstalación destructiva completa se
+  dejó deliberadamente para una decisión explícita del propietario del
+  dispositivo en la investigación original; hay una checklist de
+  verificación en
   [docs/analysis/sesion12_pulido_auto_root.md](docs/analysis/sesion12_pulido_auto_root.md).
 
-## Known limitations
+## Limitaciones conocidas
 
-- **SELinux Permissive is required.** `finit_module` is denied under
-  Enforcing for the `shell` domain even with `CAP_SYS_MODULE`; the chain
-  flips `selinux_enforcing` to Permissive and leaves it there. The root
-  credential has domain `u:r:kernel:s0`, so Enforcing blocks execution of
-  system binaries and access to `/data/local/tmp`; a functional Enforcing
-  root would need a proper `su`/`ksu` SELinux domain.
-- **No persistent root or `su` daemon.** The module lives only in memory
-  and is cleared by reboot; BootRoot re-runs the chain automatically on
-  each boot. The root process exits after verification.
-- **Boot-time window.** The auto-root chain typically completes about
-  50–65 seconds after boot (measured runs: ~52 s, ~54 s, ~63 s). It relies
-  on Shizuku-Next starting on wireless debugging and on the shell context.
-- **CVE dependency.** Both CVE-2026-98499 and CVE-2026-99491 are public and
-  fixed upstream; this vendor build lacks the fixes. A future Samsung update
-  that includes them will break the chain. The module build is specific to
-  this 5.4.289-qgki build (offsets, vermagic, CRCs, CFI type IDs, KDP
-  addresses).
-- **Reliability.** The 99491 reclaim is probabilistic and can panic on a
-  bad reclaim; retries and residue checks reduce but do not eliminate the
-  risk. Early boot load is the worst environment, hence the load wait and
-  retries in the boot script.
-- **Uninstall end-to-end test.** The full uninstall script was syntax
-  checked and written for root-shell/idempotent execution, but the final
-  destructive test was not executed during the polish session.
-- **Specific device.** Tested only on SM-G990U3 (`G990U3UESOIZK2`). Other
-  models/builds require re-derivation from their own kernel images.
+- **Se requiere SELinux Permissive.** `finit_module` es denegado en
+  Enforcing para el dominio `shell` incluso con `CAP_SYS_MODULE`; la cadena
+  cambia `selinux_enforcing` a Permissive y lo deja así. La credencial root
+  tiene dominio `u:r:kernel:s0`, por lo que Enforcing bloquea la ejecución
+  de binarios del sistema y el acceso a `/data/local/tmp`; un root funcional
+  en Enforcing necesitaría un dominio SELinux propio de `su`/`ksu`.
+- **Sin root persistente ni daemon `su`.** El módulo vive solo en memoria y
+  el reinicio lo elimina; BootRoot vuelve a ejecutar la cadena
+  automáticamente en cada arranque. El proceso root termina tras la
+  verificación.
+- **Ventana de arranque.** La cadena de auto-root suele completarse unos
+  50–65 segundos después del arranque (mediciones: ~52 s, ~54 s, ~63 s).
+  Depende de que Shizuku-Next arranque con wireless debugging y del
+  contexto `shell`.
+- **Dependencia de CVE.** CVE-2026-98499 y CVE-2026-99491 son públicos y
+  están corregidos upstream; este build de vendor no tiene los fixes. Una
+  futura actualización de Samsung que los incluya romperá la cadena. El
+  build del módulo es específico de este kernel 5.4.289-qgki (offsets,
+  vermagic, CRCs, IDs de tipo CFI, direcciones KDP).
+- **Fiabilidad.** El reclaim de 99491 es probabilístico y puede provocar
+  panic si falla; los reintentos y comprobaciones de residuo reducen pero
+  no eliminan el riesgo. La carga alta del arranque es el peor entorno, de
+  ahí la espera de load y los reintentos del script de boot.
+- **Prueba end-to-end del desinstalador.** El script de desinstalación se
+  validó sintácticamente y se escribió para ejecución idempotente desde
+  shell root, pero la prueba destructiva final no se ejecutó durante la
+  sesión de pulido.
+- **Dispositivo específico.** Probado solo en SM-G990U3 (`G990U3UESOIZK2`).
+  Otros modelos/builds requieren re-derivar desde sus propias imágenes de
+  kernel.
 
-## Repository layout
+## Estructura del repositorio
 
-- [docs/writeup.md](docs/writeup.md) — full technical paper (abstract,
-  mitigations, CVE ports, KDP bypass, module build, auto-trigger, limits).
-- [docs/timeline.md](docs/timeline.md) — summary of the 13 research sessions.
-- [docs/responsible_disclosure.md](docs/responsible_disclosure.md) — CVE
-  status, fix commits, and disclosure assessment.
-- [docs/analysis/](docs/analysis/) — sanitized notes and selected sanitized
-  raw logs.
-- [docs/images/](docs/images/) — sanitized UI screenshots from the Material
-  3 Expressive BootRoot app.
-- [src/](src/) — sanitized PoC/module sources and the BootRoot Gradle
-  project (no binaries, keystores, APKs, Samsung source, or firmware).
-- [scripts/uninstall_all.sh](scripts/uninstall_all.sh) — rollback script.
-- [scripts/sanitize_check.sh](scripts/sanitize_check.sh) — PII/secret audit
-  used before publication.
-- [docs/post_reddit.md](docs/post_reddit.md) and
-  [docs/post_xda.md](docs/post_xda.md) — short community write-ups.
+- [docs/writeup.md](docs/writeup.md) — paper técnico completo (abstract,
+  mitigaciones, ports de CVE, bypass KDP, build del módulo, auto-trigger,
+  límites).
+- [docs/timeline.md](docs/timeline.md) — resumen de las 13 sesiones de
+  investigación.
+- [docs/responsible_disclosure.md](docs/responsible_disclosure.md) — estado
+  de los CVE, commits de fix y evaluación de divulgación.
+- [docs/analysis/](docs/analysis/) — notas sanitizadas y logs crudos
+  seleccionados y sanitizados.
+- [docs/images/](docs/images/) — capturas sanitizadas de la UI Material 3
+  Expressive de BootRoot.
+- [src/](src/) — fuentes sanitizadas de PoCs/módulo y proyecto Gradle de
+  BootRoot (sin binarios, keystores, APKs, código fuente de Samsung ni
+  firmware).
+- [scripts/uninstall_all.sh](scripts/uninstall_all.sh) — script de rollback.
+- [scripts/sanitize_check.sh](scripts/sanitize_check.sh) — auditoría de
+  PII/secretos usada antes de publicar.
+- [docs/post_reddit.md](docs/post_reddit.md) y
+  [docs/post_xda.md](docs/post_xda.md) — posts cortos para la comunidad.
 
-## Credits and references
+## Créditos y referencias
 
-- Upstream CVE-2026-98499 and CVE-2026-99491 research by **woshigenm**:
-  <https://github.com/woshigenm/CVE-2026-98499> and
+- Investigación upstream de CVE-2026-98499 y CVE-2026-99491 por
+  **woshigenm**: <https://github.com/woshigenm/CVE-2026-98499> y
   <https://github.com/woshigenm/CVE-2026-99491>.
-- KernelSU and **Root-My-Galaxy-Payloads** for the Samsung KDP/RKP/DEFEX
-  design pattern: <https://github.com/tiann/KernelSU>,
+- KernelSU y **Root-My-Galaxy-Payloads** por el patrón de diseño
+  Samsung KDP/RKP/DEFEX: <https://github.com/tiann/KernelSU>,
   <https://github.com/BuSung-dev/Root-My-Galaxy-Payloads>.
-- **S24U-99491-RootTimer** for the capability-only KDP finding:
+- **S24U-99491-RootTimer** por el hallazgo de capability-only en KDP:
   <https://github.com/mense/S24U-99491-RootTimer>.
-- **ghostlock-a17** for the 6.12 usermode-helper research:
+- **ghostlock-a17** por la investigación de usermode-helper en 6.12:
   <https://github.com/mobilehackinglab/ghostlock-a17>.
-- **Shizuku** and **Shizuku-Next** for the shell IPC and boot start path:
+- **Shizuku** y **Shizuku-Next** por la IPC de shell y el arranque en boot:
   <https://github.com/RikkaApps/Shizuku>,
   <https://github.com/rushiranpise/Shizuku-Next>.
 - **UniRoot-Next**: <https://github.com/MahanYTT/UniRoot-Next>.
 - **dirtyfrag**: <https://github.com/v4bel/dirtyfrag>.
 
-See [docs/writeup.md](docs/writeup.md#12-references) for the complete
-reference list, including NVD and kernel fix-commit links.
+Consulta [docs/writeup.md](docs/writeup.md#12-referencias) para la lista
+completa de referencias, incluidos enlaces a NVD y commits de fix del
+kernel.
 
-## Legal disclaimer
+## Aviso legal
 
-This repository is research and educational material for **your own
-device only**. Running the chain can void warranties, brick a device,
-delete data, weaken security, or violate terms of service. It is not
-affiliated with Samsung, Google, or the upstream authors. Read
-[DISCLAIMER.md](DISCLAIMER.md) before using anything here. It is your
-responsibility to comply with local laws and to obtain explicit
-authorization for any device you do not own.
+Este repositorio es material de investigación y educación para **tu propio
+dispositivo**. Ejecutar la cadena puede anular garantías, bloquear un
+dispositivo, borrar datos, debilitar la seguridad o violar términos de
+servicio. No está afiliado a Samsung, Google ni a los autores upstream. Lee
+[DISCLAIMER.md](DISCLAIMER.md) antes de usar cualquier contenido. Es tu
+responsabilidad cumplir las leyes locales y obtener autorización explícita
+para cualquier dispositivo que no sea tuyo.
 
-## License
+## Licencia
 
-The combined repository is licensed under **GPL-2.0** because
-`src/poc_write_5.4` and `src/poc_capmod` are derived from the GPL-2.0-only
-CVE-2026-99491 research repository; the CVE-2026-98499 derivative is
-MIT-licensed. See [LICENSE](LICENSE),
-[LICENSES/MIT-CVE-2026-98499.txt](LICENSES/MIT-CVE-2026-98499.txt), and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). If you re-implement the
-99491 write primitive from scratch, MIT or Apache-2.0 would be the
-recommended license for your own clean-room code; the GPL-2.0 obligation
-here applies to the existing derived sources.
+El repositorio combinado está bajo **GPL-2.0** porque `src/poc_write_5.4`
+y `src/poc_capmod` derivan del repositorio GPL-2.0-only de CVE-2026-99491;
+el derivado de CVE-2026-98499 es MIT. Consulta [LICENSE](LICENSE),
+[LICENSES/MIT-CVE-2026-98499.txt](LICENSES/MIT-CVE-2026-98499.txt) y
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Si reimplementas desde
+cero la primitiva de escritura de 99491, MIT o Apache-2.0 sería la
+licencia recomendada para tu código clean-room; la obligación GPL-2.0 aquí
+aplica a las fuentes derivadas existentes.

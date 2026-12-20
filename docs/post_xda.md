@@ -1,161 +1,167 @@
-# XDA post draft
+# Borrador de post para XDA
 
-## [Research] Ephemeral in-memory root on Galaxy S21 FE 5G (SM-G990U3) — One UI 8 / Android 16 / kernel 5.4
+## [Investigación] Root en memoria y auto-root en Galaxy S21 FE 5G (SM-G990U3) — One UI 8 / Android 16 / kernel 5.4
 
-### TL;DR
+### Resumen rápido (TL;DR)
 
-- Ported two public Wacom HID vulnerabilities — CVE-2026-98499 (OOB read)
-  and CVE-2026-99491 (UAF write) — to the SM-G990U3's Linux 5.4.289-qgki
-  kernel.
-- Used a capability-only `bprm->cred` patch to survive Samsung KDP/EL2,
-  then a minimal external module (`prepare_ro_creds` + `kdp_assign_pgd` +
-  DEFEX sync) to obtain a real `uid=0` process with full capabilities.
-- Boot-time automation: Shizuku-Next starts via wireless debugging and a
-  small `BootRoot` app triggers the chain from `BOOT_COMPLETED`, producing
-  a fresh in-memory root about 50–65 seconds after boot.
-- The bootloader stays locked, Knox reads `0x0`, and `/system`/partitions
-  are not modified. **This is not a persistent root or a `su` manager.**
-  SELinux must be Permissive, and the root credential has the
-  `u:r:kernel:s0` domain, so Enforcing blocks execution of system binaries
-  and `/data/local/tmp` access. Read the limitations before flashing
-  anything or getting excited.
+- Porté dos vulnerabilidades públicas de Wacom HID — CVE-2026-98499 (OOB
+  read) y CVE-2026-99491 (UAF write) — al kernel Linux 5.4.289-qgki del
+  SM-G990U3.
+- Usé un parche capability-only de `bprm->cred` para sobrevivir a Samsung
+  KDP/EL2 y después un módulo externo mínimo (`prepare_ro_creds` +
+  `kdp_assign_pgd` + sync DEFEX) para obtener un proceso real `uid=0` con
+  todas las capabilities.
+- Automatización en boot: Shizuku-Next arranca mediante wireless debugging
+  y una app pequeña `BootRoot` dispara la cadena desde `BOOT_COMPLETED`,
+  produciendo un root fresco en memoria unos 50–65 segundos después del
+  arranque.
+- El bootloader sigue bloqueado, Knox lee `0x0` y `/system`/particiones no
+  se modifican. **Esto no es un root persistente ni un gestor `su`.**
+  SELinux debe quedar en Permissive y la credencial root tiene el dominio
+  `u:r:kernel:s0`, así que Enforcing bloquea la ejecución de binarios del
+  sistema y el acceso a `/data/local/tmp`. Lee las limitaciones antes de
+  emocionarte.
 
-### Background
+### Antecedentes
 
-The SM-G990U3 on the `G990U3UESOIZK2` build (reported patch level
-2026-11-05) runs Android 16 / One UI 8 on kernel 5.4.289-qgki. The
-bootloader is locked and the Samsung FOTA agent (`com.sdet.fotaagent`) is
-not shipped on this model. Most modern Samsung root work targets 5.10+ or
-6.x kernels, and KernelSU does not have a 5.4 build for this device.
+El SM-G990U3 en el build `G990U3UESOIZK2` (nivel de parche reportado
+2026-11-05) corre Android 16 / One UI 8 sobre kernel 5.4.289-qgki. El
+bootloader está bloqueado y el agente FOTA de Samsung
+(`com.sdet.fotaagent`) no viene en este modelo. La mayoría del trabajo
+moderno de root para Samsung apunta a kernels 5.10+ o 6.x, y KernelSU no
+tiene build 5.4 para este dispositivo.
 
-The starting point here was two public Wacom HID bugs reachable from the
-`shell` user through `/dev/uhid`: a read-only OOB leak (CVE-2026-98499)
-and a sibling-`input_dev` use-after-free that yields a constrained 8-byte
-write (CVE-2026-99491). Both are public in NVD with upstream kernel fixes,
-and the upstream author published PoCs for 6.12/5.15. This project ports
-them to 5.4 and bridges the last gap: Samsung's EL2 KDP credential
-protection.
+El punto de partida fueron dos bugs públicos de Wacom HID alcanzables
+desde el usuario `shell` a través de `/dev/uhid`: un leak OOB read-only
+(CVE-2026-98499) y una use-after-free del `input_dev` hermano que produce
+una escritura restringida de 8 bytes (CVE-2026-99491). Ambos son públicos
+en NVD con fixes upstream del kernel, y el autor upstream publicó PoCs
+para 6.12/5.15. Este proyecto los porta a 5.4 y cubre la última brecha:
+la protección de credenciales KDP en EL2 de Samsung.
 
-### Chain summary
+### Resumen de la cadena
 
-1. **KASLR/heap leak (`poc_leak_5.4`)**: Wacom OOB read; 5.4 offsets are
-   `uhid + 72 + 4*idx`, with indices 2284/2285 leaking the CFI thunk of
-   `uhid_device_add_worker` (`0xffffffc0117c3c94` at link time). Slide is
-   computed against the thunk and is 4 KB aligned.
-2. **8-byte write (`poc_write_5.4`)**: Wacom UAF + skb reclaim + fake
-   `input_dev`; the pad's MUTE report writes either the switch word
-   `05 00 0e 00 00 00 00 00` or eight zero bytes via SYN. On this Samsung
-   build the useful target is the global `selinux_enforcing`
-   (`0xffffffc013449414 + slide`), not `selinux_state+1`. This turns
-   SELinux Permissive.
-3. **Capability-only pivot (`poc_capmod`)**: stalls `execve` in
-   `de_thread()` with `ptrace`, patches only capability words in
-   `bprm->cred` (uid/euid stay 2000), yielding
-   `CapEff=0x0005000e0005000e` and `CAP_SYS_MODULE`. Identity-changing
-   cred patches are rejected by KDP's EL2 `uid_checking` and can panic the
-   device.
-4. **Minimal KDP module (`mod_kdp_root`)**: loaded via `finit_module` in
-   the permissive window. A root kworker calls
-   `prepare_creds()` → `prepare_ro_creds(rw, 0, target)` → installs the RO
-   cred at `task+0x800/0x808` → `kdp_assign_pgd(target)` → DEFEX sync via
-   `get_task_creds`/`set_task_creds(target, 1,1,1, flags)`. Result:
-   `uid=0`, full 5.4 capabilities, no panic.
-5. **Boot automation**: Shizuku-Next (`moe.shizuku.privileged.api`,
-   v14.0.46-next) with wireless-debugging start-on-boot, saved
-   authorization, and watchdog. `BootRoot` (`dev.local.bootroot`) receives
-   `BOOT_COMPLETED`, starts a `specialUse` foreground service, waits for
-   the Shizuku binder, and runs `/data/local/tmp/auto_root_cmd.sh` via
-   `Shizuku.newProcess`. The script waits for boot load to settle, flips
-   SELinux with retries, and loads the module.
+1. **Leak KASLR/heap (`poc_leak_5.4`)**: OOB read de Wacom; los offsets
+   5.4 son `uhid + 72 + 4*idx`, con los índices 2284/2285 filtrando el
+   thunk CFI de `uhid_device_add_worker` (`0xffffffc0117c3c94` en tiempo
+   de enlace). El slide se calcula contra el thunk y queda alineado a 4 KB.
+2. **Escritura de 8 bytes (`poc_write_5.4`)**: UAF de Wacom + reclaim de
+   skb + falso `input_dev`; el reporte MUTE del pad escribe la palabra de
+   switch `05 00 0e 00 00 00 00 00` u ocho ceros vía SYN. En este build de
+   Samsung el objetivo útil es el global `selinux_enforcing`
+   (`0xffffffc013449414 + slide`), no `selinux_state+1`. Esto pone SELinux
+   en Permissive.
+3. **Pivote capability-only (`poc_capmod`)**: detiene `execve` en
+   `de_thread()` con `ptrace`, parchea solo las palabras de capabilities de
+   `bprm->cred` (uid/euid siguen en 2000) y obtiene
+   `CapEff=0x0005000e0005000e` y `CAP_SYS_MODULE`. Los parches de
+   credenciales que cambian la identidad son rechazados por el
+   `uid_checking` de KDP en EL2 y pueden provocar panic.
+4. **Módulo KDP mínimo (`mod_kdp_root`)**: cargado con `finit_module` en
+   la ventana Permissive. Un kworker root llama `prepare_creds()` →
+   `prepare_ro_creds(rw, 0, target)` → instala la cred RO en
+   `task+0x800/0x808` → `kdp_assign_pgd(target)` → sync DEFEX vía
+   `get_task_creds`/`set_task_creds(target, 1,1,1, flags)`. Resultado:
+   `uid=0`, capabilities completas de 5.4, sin panic.
+5. **Automatización en boot**: Shizuku-Next (`moe.shizuku.privileged.api`,
+   v14.0.46-next) con start-on-boot por wireless debugging, autorización
+   guardada y watchdog. `BootRoot` (`dev.local.bootroot`) recibe
+   `BOOT_COMPLETED`, inicia un foreground service `specialUse`, espera al
+   binder de Shizuku y ejecuta `/data/local/tmp/auto_root_cmd.sh` vía
+   `Shizuku.newProcess`. El script espera a que se estabilice la carga del
+   boot, cambia SELinux con reintentos y carga el módulo.
 
-Build notes: the 5.4 module was compiled on macOS with NDK clang 21
-against Samsung's 5.4.289 source tree + OIZK2 delta, with exact vermagic
+Notas de build: el módulo 5.4 se compiló en macOS con NDK clang 21 contra
+el árbol fuente 5.4.289 de Samsung + delta OIZK2, con vermagic exacto
 `5.4.289-qgki-32192773-abG990U3UESOIZK2 SMP preempt mod_unload modversions
-aarch64`, MODVERSIONS CRCs reconstructed from `kernel.elf` `__kcrctab`,
-CFI type IDs verified against the device kernel, global stack-protector
-mode matched, and no-sanitize wrappers for KDP functions without CFI
-thunks.
+aarch64`, CRCs de MODVERSIONS reconstruidos desde `__kcrctab` de
+`kernel.elf`, IDs de tipo CFI verificados contra el kernel del dispositivo,
+modo global de stack-protector igualado y wrappers no-sanitize para las
+funciones KDP que no tienen thunks CFI.
 
-### Status table
+### Tabla de estado
 
-| Item | Result |
+| Elemento | Resultado |
 |---|---|
-| Device | SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
-| OS / kernel | Android 16 / One UI 8; 5.4.289-qgki-32192773-abG990U3UESOIZK2 |
-| Build / patch | `G990U3UESOIZK2`, reported patch 2026-11-05 |
-| Root | Ephemeral `uid=0` process, full 5.4 capabilities |
-| Auto-root | Yes — ~52–63 s after boot in measured runs |
-| Bootloader | Locked |
-| Knox warranty bit | `0x0` (unchanged) |
-| `/system` / partitions | Not modified |
-| SELinux | Permissive after run (required for module load) |
-| Persistent `su` | No |
-| Uninstall | `scripts/uninstall_all.sh` (idempotent; full destructive run left as an owner decision) |
+| Dispositivo | SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
+| SO / kernel | Android 16 / One UI 8; 5.4.289-qgki-32192773-abG990U3UESOIZK2 |
+| Build / parche | `G990U3UESOIZK2`, parche reportado 2026-11-05 |
+| Root | Proceso efímero `uid=0`, capabilities completas de 5.4 |
+| Auto-root | Sí — ~52–63 s después del arranque en ejecuciones medidas |
+| Bootloader | Bloqueado |
+| Knox warranty bit | `0x0` (sin cambios) |
+| `/system` / particiones | Sin modificar |
+| SELinux | Permissive tras la ejecución (necesario para cargar el módulo) |
+| `su` persistente | No |
+| Desinstalación | `scripts/uninstall_all.sh` (idempotente; ejecución destructiva completa pendiente de decisión del propietario) |
 
-### Screenshots
+### Capturas
 
-The BootRoot manager is a Material 3 Expressive app (Gradle 8.14, Material
-Components 1.14.0, dark dynamic color):
+El gestor BootRoot es una app Material 3 Expressive (Gradle 8.14, Material
+Components 1.14.0, color dinámico oscuro):
 
 | | |
 |---|---|
-| ![BootRoot main UI](images/s13_ui_main.png) | ![Run now in progress](images/s13_ui_running.png) |
-| ![Log dialog](images/s13_ui_log_dialog.png) | ![Dynamic color palette after change](images/s13_ui_final_palette.png) |
+| ![UI principal de BootRoot](images/s13_ui_main.png) | ![Run now en progreso](images/s13_ui_running.png) |
+| ![Diálogo de log](images/s13_ui_log_dialog.png) | ![Paleta de color dinámico tras el cambio](images/s13_ui_final_palette.png) |
 
-### Repository
+### Repositorio
 
 `https://github.com/Cast131/uhidroot`
 
-Contents include:
+Contenido:
 
-- `docs/writeup.md` — full technical paper with offsets, mitigations,
-  build steps, and limits.
-- `docs/timeline.md` — the 13 research sessions in brief.
-- `docs/analysis/` — sanitized notes and selected sanitized raw logs.
+- `docs/writeup.md` — paper técnico completo con offsets, mitigaciones,
+  pasos de build y límites.
+- `docs/timeline.md` — las 13 sesiones de investigación en breve.
+- `docs/analysis/` — notas sanitizadas y logs crudos sanitizados
+  seleccionados.
 - `src/poc_leak_5.4`, `src/poc_write_5.4`, `src/poc_capmod`,
   `src/mod_kdp_root`, `src/bootroot`.
-- `scripts/uninstall_all.sh` and `scripts/sanitize_check.sh`.
-- `docs/responsible_disclosure.md` — CVE status, fix commits, and
-  disclosure assessment.
+- `scripts/uninstall_all.sh` y `scripts/sanitize_check.sh`.
+- `docs/responsible_disclosure.md` — estado de CVE, commits de fix y
+  evaluación de divulgación.
 
-No firmware, `kernel.elf`, Samsung source, APK, keystore, `.ko`, or
-unsanitized logs are redistributed.
+No se redistribuye firmware, `kernel.elf`, código fuente de Samsung, APK,
+keystore, `.ko` ni logs sin sanitizar.
 
-### Limitations (important)
+### Limitaciones (importante)
 
-- **No Enforcing root shell.** The KDP credential has domain
-  `u:r:kernel:s0`. Under Enforcing, inherited fds from `u:r:shell:s0` are
-  denied, executing `/system/bin` binaries fails (rc 127), creating files
-  in `/data/local/tmp` returns EACCES, and reverting `enforce` from inside
-  the root shell gets EACCES. The chain leaves the device Permissive. A
-  proper SELinux `su`/`ksu` domain is future work, not part of this
-  release.
-- **Specific build.** Offsets, CRCs, CFI IDs, vermagic, and KDP addresses
-  are tied to SM-G990U3 `G990U3UESOIZK2`. Other builds need re-derivation
-  from their own firmware/kernel image.
-- **Public CVE dependency.** Both CVEs are public and fixed upstream; this
-  build lacks the fixes. A Samsung update with the Wacom patches will break
-  the chain.
-- **Probability.** The 99491 reclaim can miss; a bad reclaim can panic.
-  Boot-time retries and 9-second evdev timeouts reduce the failure rate.
-- **No persistence.** Kernel modules live in memory and disappear on
-  reboot; the boot app re-runs the chain.
-- **Uninstall script** was syntax-checked and reviewed but not tested as a
-  full destructive run on the final build.
+- **Sin shell root en Enforcing.** La credencial KDP tiene dominio
+  `u:r:kernel:s0`. En Enforcing, los fds heredados de `u:r:shell:s0` son
+  denegados, ejecutar binarios de `/system/bin` falla (rc 127), crear
+  archivos en `/data/local/tmp` devuelve EACCES y revertir `enforce` desde
+  la shell root obtiene EACCES. La cadena deja el dispositivo en
+  Permissive. Un dominio SELinux propio de `su`/`ksu` es trabajo futuro,
+  no parte de este release.
+- **Build específico.** Offsets, CRCs, IDs CFI, vermagic y direcciones KDP
+  están atados a SM-G990U3 `G990U3UESOIZK2`. Otros builds requieren
+  re-derivación desde su propio firmware/imagen de kernel.
+- **Dependencia de CVE públicos.** Ambos CVE son públicos y están
+  corregidos upstream; este build no tiene los fixes. Una actualización de
+  Samsung con los parches de Wacom romperá la cadena.
+- **Probabilidad.** El reclaim de 99491 puede fallar; un mal reclaim puede
+  provocar panic. Los reintentos en boot y los timeouts evdev de 9 segundos
+  reducen la tasa de fallo.
+- **Sin persistencia.** Los módulos de kernel viven en memoria y
+  desaparecen al reiniciar; la app de boot re-ejecuta la cadena.
+- **Script de desinstalación** validado sintácticamente y revisado, pero no
+  probado como ejecución destructiva completa en el build final.
 
-### Credits
+### Créditos
 
-- woshigenm for the public CVE-2026-98499 and CVE-2026-99491 research and
-  upstream PoCs.
-- KernelSU and Root-My-Galaxy-Payloads for the Samsung KDP/RKP/DEFEX
-  pattern; S24U-99491-RootTimer for the capability-only insight;
-  ghostlock-a17 for the usermode-helper analysis; RikkaApps and
-  rushiranpise for Shizuku/Shizuku-Next.
+- woshigenm por la investigación pública de CVE-2026-98499 y
+  CVE-2026-99491 y los PoCs upstream.
+- KernelSU y Root-My-Galaxy-Payloads por el patrón Samsung
+  KDP/RKP/DEFEX; S24U-99491-RootTimer por el hallazgo capability-only;
+  ghostlock-a17 por el análisis de usermode-helper; RikkaApps y
+  rushiranpise por Shizuku/Shizuku-Next.
 
-### Disclaimer
+### Aviso legal
 
-This is research for **your own device** only. Running kernel exploits and
-loading modules can brick your phone, void warranties, reduce security, or
-trigger Knox/warranty flags; the authors take no responsibility. It is not
-affiliated with Samsung, Google, or any upstream project. Read the full
-[DISCLAIMER.md](../DISCLAIMER.md) and verify local laws before use.
+Esta es investigación para **tu propio dispositivo** únicamente. Ejecutar
+exploits de kernel y cargar módulos puede bloquear tu teléfono, anular
+garantías, reducir la seguridad o activar banderas de Knox/garantía; los
+autores no asumen responsabilidad. No está afiliado a Samsung, Google ni a
+ningún proyecto upstream. Lee el [DISCLAIMER.md](../DISCLAIMER.md) completo
+y verifica las leyes locales antes de usar.

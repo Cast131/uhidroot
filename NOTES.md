@@ -124,3 +124,17 @@ divulgación responsable.
 - El desinstalador completo (`scripts/uninstall_all.sh` sigue sin ejecutarse
   de forma destructiva; probar en un dispositivo desechable antes de
   anunciarlo como probado end-to-end.
+
+### Actualización — documentación en español y visibilidad (2026-12-19)
+
+- README, writeup técnico, cronología, divulgación responsable, posts de
+  Reddit/XDA, disclaimer, avisos de terceros, READMEs de análisis y de
+  fuentes traducidos al español.
+- Título llamativo y palabras clave de búsqueda añadidos al README
+  (root Samsung Galaxy S21 FE, SM-G990U3, Android 16, One UI 8, kernel
+  5.4, bootloader bloqueado, Knox 0x0, CVE-2026-98499, CVE-2026-99491,
+  Shizuku-Next, KDP, auto-root).
+- Descripción y topics del repositorio de GitHub actualizados para
+  búsqueda; repo público: https://github.com/Cast131/uhidroot
+- `docs/writeup.md` en español: ~5974 palabras; `scripts/sanitize_check.sh`
+  sigue saliendo vacío (rc=0).

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Scan the public tree for PII, device identifiers, and secret material.
-# Exits 0 and prints nothing when the tree is clean.
+# Escanea el árbol público buscando PII, identificadores de dispositivo y material secreto.
+# Sale con 0 y no imprime nada cuando el árbol está limpio.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-# Keep this list focused on sensitive material. Generic technical terms such
-# as "wireless debugging", "adb_wifi_enabled" in the uninstall script, or the
-# word "pairing" are not secrets; their concrete keys/tokens/serials are.
+# Esta lista se centra en material sensible. Términos técnicos genéricos como
+# "wireless debugging", "adb_wifi_enabled" en el script de desinstalación o la
+# palabra "pairing" no son secretos; sí lo son sus claves/tokens/series concretos.
 PATTERNS=(
   'R5CTA02RLGR'
   'cast131'
@@ -37,14 +37,14 @@ for pat in "${PATTERNS[@]}"; do
       --exclude='*.png' \
       -e "$pat" . 2>/dev/null || true)
   if [ -n "$out" ]; then
-    echo "[sanitize] pattern '$pat' matched:"
+    echo "[sanitize] el patrón '$pat' coincidió:"
     echo "$out"
     FOUND=1
   fi
 done
 
 if [ "$FOUND" -eq 0 ]; then
-  # Clean scan: intentionally no output.
+  # Escaneo limpio: sin salida intencionalmente.
   exit 0
 fi
 exit 1

@@ -1,185 +1,189 @@
-# Re-establishing root on a locked Samsung SM-G990U3
+# Restableciendo root en un Samsung SM-G990U3 con bootloader bloqueado
 
-## Two public Wacom CVEs, a Samsung KDP credential pivot, and a boot-time auto-root
+## Dos CVE públicos de Wacom, un pivote de credenciales KDP de Samsung y un auto-root en el arranque
 
-## Abstract
+## Resumen (Abstract)
 
-This paper documents an end-to-end root chain for the Samsung Galaxy S21 FE
-5G (SM-G990U3, `r9q`), running Android 16 / One UI 8 on kernel
-5.4.289-qgki, build `G990U3UESOIZK2`, with a locked bootloader and a
-reported security patch level of 2026-11-05. The chain combines two publicly
-disclosed Wacom HID vulnerabilities — CVE-2026-98499 (OOB read) and
-CVE-2026-99491 (use-after-free write) — with a Samsung-specific credential
-pivot. The first two stages are ported to Linux 5.4; the final privilege
-transition uses a small, unsigned external module that invokes Samsung's
-legitimate KDP (EL2) credential API rather than attempting to forge
-protected credentials. A custom Android app (`BootRoot`) re-runs the chain
-on every boot through Shizuku-Next, producing an ephemeral `uid=0` process
-with full capabilities about a minute after boot. The device remains
-`Knox 0x0`, the bootloader stays locked, and no partition or `/system` file
-is modified. SELinux must be `Permissive` for the module load and the
-resulting credential has the `u:r:kernel:s0` domain, so this is not a
-classic persistent `su` root; the paper is explicit about those limits.
+Este paper documenta una cadena de root end-to-end para el Samsung Galaxy
+S21 FE 5G (SM-G990U3, `r9q`), que corre Android 16 / One UI 8 sobre kernel
+5.4.289-qgki, build `G990U3UESOIZK2`, con bootloader bloqueado y un nivel
+de parche de seguridad reportado de 2026-11-05. La cadena combina dos
+vulnerabilidades públicamente divulgadas de Wacom HID — CVE-2026-98499
+(OOB read) y CVE-2026-99491 (use-after-free write) — con un pivote de
+credenciales específico de Samsung. Las dos primeras etapas están portadas
+a Linux 5.4; la transición final de privilegios usa un módulo externo
+pequeño y sin firma que invoca la API legítima de credenciales KDP (EL2)
+de Samsung en lugar de intentar falsificar credenciales protegidas. Una
+app Android propia (`BootRoot`) re-ejecuta la cadena en cada arranque a
+través de Shizuku-Next, produciendo un proceso efímero `uid=0` con todas
+las capabilities aproximadamente un minuto después del boot. El dispositivo
+permanece con `Knox 0x0`, el bootloader sigue bloqueado y no se modifica
+ninguna partición ni archivo de `/system`. SELinux debe estar en
+`Permissive` para cargar el módulo y la credencial resultante tiene el
+dominio `u:r:kernel:s0`, así que esto no es un root clásico persistente con
+`su`; el paper es explícito sobre esos límites.
 
-## 1. Introduction
+## 1. Introducción
 
-Samsung's 2026 firmware cycle closed many of the paths that had previously
-made Galaxy devices approachable to community rooting. The bootloader is
-locked, there is no officially supported way to unlock it on US carrier
-models, KASLR is active, kernel text is protected by CFI and RKP-style
-integrity checks, SELinux runs in `Enforcing`, and Samsung's `DEFEX` and
-`KDP` (Knox Data Protection) components monitor credential transitions from
-EL2. The community has produced valuable work for newer kernels: KernelSU
-and its Samsung KDP-aware patches, `Root-My-Galaxy-Payloads`, the
-`S24U-99491-RootTimer` port of CVE-2026-99491 to a 5.15/6.x Samsung
-platform, and `ghostlock-a17` for 6.12. None of those directly fit a 5.4
-Galaxy S21 FE build.
+Los ciclos de firmware de Samsung de 2026 cerraron muchos caminos que
+antes hacían accesibles los Galaxy a la comunidad de rooting: bootloader
+bloqueado, KASLR activo, CFI y chequeos de integridad estilo RKP,
+SELinux en `Enforcing`, y `DEFEX`/`KDP` (Knox Data Protection)
+monitoreando credenciales desde EL2. El trabajo comunitario para kernels
+más nuevos (KernelSU con parches Samsung KDP-aware,
+`Root-My-Galaxy-Payloads`, `S24U-99491-RootTimer` y `ghostlock-a17`)
+no encaja directamente en un Galaxy S21 FE con kernel 5.4.
 
-The starting point of this work was a pair of public HID vulnerabilities
-affecting the Wacom driver reachable through `/dev/uhid`: an information
-leak (CVE-2026-98499) and a controlled write primitive (CVE-2026-99491).
-Both were publicly documented by their author (`woshigenm`) and appear in
-NVD. The question was whether they could be adapted to this older vendor
-kernel and, more importantly, whether the resulting write primitive could
-cross Samsung's KDP boundary to obtain real `uid=0`.
+El punto de partida de este trabajo fue un par de vulnerabilidades HID
+públicas que afectan al driver Wacom y son alcanzables a través de
+`/dev/uhid`: un leak de información (CVE-2026-98499) y una primitiva de
+escritura controlada (CVE-2026-99491). Ambas fueron documentadas
+públicamente por su autor (`woshigenm`) y aparecen en NVD. La pregunta era
+si podían adaptarse a este kernel de vendor más antiguo y, más importante,
+si la primitiva de escritura resultante podría cruzar la frontera KDP de
+Samsung para obtener un `uid=0` real.
 
-The contributions of this write-up are:
+Las contribuciones de este write-up son:
 
-1. A 5.4 adaptation of the CVE-2026-98499 leak, including the 5.4
-   `uhid_device` layout and the CFI-thunk slide calculation.
-2. A 5.4 adaptation of the CVE-2026-99491 write primitive, including the
-   5.4 `input_dev` offsets and Samsung's real SELinux enforcement global.
-3. A capability-only credential pivot. Directly changing uid/euid in a
-   `bprm->cred` is rejected by Samsung KDP's EL2 identity check and can
-   panic the device. Keeping the uid at 2000 while setting only capability
-   bits survives the KDP transition, giving the process `CAP_SYS_MODULE`
-   and friends.
-4. A minimal external 5.4 KDP module (`mod_kdp_root`) built on macOS with
-   NDK clang 21 against a Samsung 5.4.289 source tree, with exact vermagic,
-   MODVERSIONS CRCs reconstructed from `kernel.elf`, and CFI type-id
-   compatibility verified against the device kernel.
-5. A complete boot-time automation path using Shizuku-Next's wireless
-   debugging startup and a small Android app (`BootRoot`) that receives
-   `BOOT_COMPLETED`, starts a foreground service, and runs the chain as the
-   `shell` user. The result is an automatic, in-memory root refresh every
-   boot.
+1. Una adaptación a 5.4 del leak CVE-2026-98499, incluido el layout 5.4 de
+   `uhid_device` y el cálculo del slide con thunk CFI.
+2. Una adaptación a 5.4 de la primitiva de escritura CVE-2026-99491,
+   incluidos los offsets 5.4 de `input_dev` y el global real de
+   enforcement de SELinux de Samsung.
+3. Un pivote de credenciales capability-only. Cambiar directamente
+   uid/euid en un `bprm->cred` es rechazado por el chequeo de identidad de
+   KDP en EL2 y puede provocar un panic en el dispositivo. Mantener el uid
+   en 2000 mientras se fijan solo bits de capabilities sobrevive la
+   transición KDP, dando al proceso `CAP_SYS_MODULE` y otras capabilities.
+4. Un módulo externo mínimo para 5.4 (`mod_kdp_root`) compilado en macOS
+   con NDK clang 21 contra un árbol fuente Samsung 5.4.289, con vermagic
+   exacto, CRCs MODVERSIONS reconstruidos desde `kernel.elf` e IDs de tipo
+   CFI compatibles verificados contra el kernel del dispositivo.
+5. Un camino completo de automatización en el arranque usando el inicio
+   por wireless debugging de Shizuku-Next y una app Android pequeña
+   (`BootRoot`) que recibe `BOOT_COMPLETED`, inicia un foreground service
+   y ejecuta la cadena como usuario `shell`. El resultado es un refresco
+   automático en memoria del root en cada arranque.
 
-The result is intentionally narrow: it works on this specific build, it
-leaves SELinux Permissive after the run, and it does not provide a
-persistent `su` daemon or a permissive-free `u:r:ksu:s0` domain. Those
-limitations are documented in Section 8 rather than hidden.
+El resultado es intencionalmente acotado: funciona en este build
+específico, deja SELinux en Permissive después de la ejecución y no
+provee un daemon `su` persistente ni un dominio `u:r:ksu:s0` sin
+Permissive. Esas limitaciones están documentadas en la Sección 8 en lugar
+de ocultarse.
 
-## 2. Device, threat model, and mitigations
+## 2. Dispositivo, modelo de amenaza y mitigaciones
 
-### 2.1 The device
+### 2.1 El dispositivo
 
-| Item | Value |
+| Elemento | Valor |
 |---|---|
-| Model | Samsung SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
-| OS | Android 16 / One UI 8 |
+| Modelo | Samsung SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
+| SO | Android 16 / One UI 8 |
 | Kernel | Linux 5.4.289-qgki-32192773-abG990U3UESOIZK2 |
 | Build | `G990U3UESOIZK2` |
-| Security patch level | 2026-11-05 |
-| Bootloader | Locked, no unlock path used |
-| Knox warranty bit | 0x0 (unchanged by the chain) |
-| SELinux before run | Enforcing |
-| SELinux after run | Permissive (required for module load) |
-| System/partition writes | None |
+| Nivel de parche de seguridad | 2026-11-05 |
+| Bootloader | Bloqueado, no se usó ruta de desbloqueo |
+| Knox warranty bit | 0x0 (sin cambios por la cadena) |
+| SELinux antes de ejecutar | Enforcing |
+| SELinux después de ejecutar | Permissive (necesario para cargar el módulo) |
+| Escrituras a `/system`/particiones | Ninguna |
 
-The device exposes `/dev/uhid` to the `shell` user (uid 2000), which is in
-the `uhid` group (3011). It also has access to the tracefs `readtracefs`
-group (3012); the `kmem/rss_stat/trigger` file is world-writable and is used
-for credential discovery and reliability checks. `kptr_restrict` blocks
-`/proc/kallsyms` from shell, so link-time addresses must come from the
-device's `kernel.elf` recovered from the firmware. `CONFIG_MODULES=y`,
-`CONFIG_MODULE_UNLOAD=y`, `CONFIG_MODVERSIONS=y`, and
-`CONFIG_MODULE_SIG` is **not** set. User namespaces are disabled
-(`CONFIG_USER_NS` is not set) and `/dev/fuse` is not available to shell.
+El usuario `shell` (uid 2000) accede a `/dev/uhid` (grupo `uhid` 3011) y
+al grupo `readtracefs` (3012); `kmem/rss_stat/trigger` es world-writable
+y se usa para descubrir credenciales y verificar fiabilidad.
+`kptr_restrict` bloquea `/proc/kallsyms`, así que las direcciones de
+enlace salen del `kernel.elf` del firmware. `CONFIG_MODULES=y`,
+`CONFIG_MODULE_UNLOAD=y`, `CONFIG_MODVERSIONS=y`; `CONFIG_MODULE_SIG`
+**no** está configurado; `CONFIG_USER_NS` no está y `/dev/fuse` no está
+disponible para shell.
 
-### 2.2 What "root" means in this chain
+### 2.2 Qué significa "root" en esta cadena
 
-The chain does not flash a modified boot image and does not install a
-persistent root filesystem. It produces a single `uid=0` process with full
-5.4 capabilities (`CapEff=CapPrm=CapBnd=0x0000003fffffffff`), exits it
-after verification, and relies on `BootRoot` to re-apply the chain at the
-next boot. The kernel modules (`mod_kdp_root`) live only in memory and
-disappear on reboot. We therefore call it **ephemeral in-memory root with
-automatic re-application**, not a persistent root.
+La cadena no flashea una imagen de boot modificada ni instala un sistema
+de archivos root persistente. Produce un único proceso `uid=0` con todas
+las capabilities de 5.4 (`CapEff=CapPrm=CapBnd=0x0000003fffffffff`), lo
+termina tras la verificación y confía en `BootRoot` para re-aplicar la
+cadena en el siguiente arranque. Los módulos de kernel (`mod_kdp_root`)
+viven solo en memoria y desaparecen al reiniciar. Por eso lo llamamos
+**root efímero en memoria con re-aplicación automática**, no root
+persistente.
 
-### 2.3 Mitigation map
+### 2.3 Mapa de mitigaciones
 
-| Mitigation | State on target | How the chain deals with it |
+| Mitigación | Estado en el objetivo | Cómo la enfrenta la cadena |
 |---|---|---|
-| KASLR | Enabled | CVE-2026-98499 leaks `uhid_device_add_worker`'s CFI thunk and computes the slide at runtime |
-| CFI_CLANG / LTO | Enabled, classic `.cfi_jt` | Indirect calls in the exploit are not needed for the write primitive; module call sites use matching type IDs and no-CFI wrappers for functions without thunks |
-| SMEP/SMAP/PAN | Enabled | No userspace pointer is executed or dereferenced by the kernel; the fake `input_dev` lives in kernel heap (skb data) |
-| RKP/KDP (EL2) | Enabled | Identity changes are rejected; the chain uses a capability-only cred and then Samsung's legitimate `prepare_ro_creds` API from a module |
-| DEFEX | Enabled | After the KDP install, `get_task_creds`/`set_task_creds` synchronizes the task credential state |
-| SELinux | Enforcing → Permissive | `selinux_capable` denies `CAP_SYS_MODULE` to the shell domain; the Session-5 write flips the global `selinux_enforcing` before `finit_module` |
-| MODVERSIONS | Enabled, no `Module.symvers` shipped | CRCs are reconstructed from `__kcrctab` in `kernel.elf` and verified with genksyms |
-| Module signature | Not required | `CONFIG_MODULE_SIG` is unset; the module is unsigned |
-| `kptr_restrict` / no kallsyms | Enabled | Addresses come from `kernel.elf` plus the runtime slide, or from the module's parameters |
-| User namespaces | Disabled | Not needed; the chain runs as `shell` with uhid/readtracefs access |
+| KASLR | Activado | CVE-2026-98499 filtra el thunk CFI de `uhid_device_add_worker` y calcula el slide en runtime |
+| CFI_CLANG / LTO | Activado, `.cfi_jt` clásico | La primitiva de escritura no necesita llamadas indirectas; los call sites del módulo usan IDs de tipo coincidentes y wrappers no-CFI para funciones sin thunks |
+| SMEP/SMAP/PAN | Activados | Ningún puntero de userspace se ejecuta ni se desreferencia en kernel; el falso `input_dev` vive en heap de kernel (datos de skb) |
+| RKP/KDP (EL2) | Activado | Los cambios de identidad son rechazados; la cadena usa una cred capability-only y luego la API legítima `prepare_ro_creds` de Samsung desde un módulo |
+| DEFEX | Activado | Tras la instalación KDP, `get_task_creds`/`set_task_creds` sincroniza el estado de credenciales de la tarea |
+| SELinux | Enforcing → Permissive | `selinux_capable` deniega `CAP_SYS_MODULE` al dominio shell; la escritura de Sesión 5 cambia el global `selinux_enforcing` antes de `finit_module` |
+| MODVERSIONS | Activado, no se envía `Module.symvers` | Los CRCs se reconstruyen desde `__kcrctab` en `kernel.elf` y se validan con genksyms |
+| Firma de módulo | No requerida | `CONFIG_MODULE_SIG` no está configurado; el módulo no está firmado |
+| `kptr_restrict` / sin kallsyms | Activado | Las direcciones salen de `kernel.elf` más el slide de runtime, o de los parámetros del módulo |
+| User namespaces | Desactivados | No se necesitan; la cadena corre como `shell` con acceso a uhid/readtracefs |
 
-## 3. Phase 1 — KASLR and heap disclosure: CVE-2026-98499
+## 3. Fase 1 — Divulgación de KASLR y heap: CVE-2026-98499
 
-### 3.1 The bug
+### 3.1 El bug
 
-`wacom_wac_pen_serial_enforce()` walks `report->field[i]->maxusage` and
-calls `hid_field_extract()` with bit offset `report_offset + j *
-report_size`. `maxusage` is the size of the usage array, not the number of
-value slots actually present in the received report. A descriptor that
-declares many usages against `Report Count = 1` therefore makes the loop
-read far past the report buffer, inside the `uhid_device` allocation. The
-upstream fix clamps the loop to `field->report_count`
-(`9aa237cf66495b2426ddde8532e9b08a0ed83aaa`, stable
-`eaa7d29341ef4b91e84ad097562982288a7c376c`). NVD lists CVE-2026-98499 as
-CVSS 3.1 8.1 HIGH, published 2026-10-18.
+`wacom_wac_pen_serial_enforce()` recorre `report->field[i]->maxusage` y
+llama a `hid_field_extract()` con un offset de bits
+`report_offset + j * report_size`. `maxusage` es el tamaño del array de
+usages, no la cantidad de value slots realmente presentes en el reporte
+recibido. Un descriptor que declara muchos usages contra `Report Count =
+1` hace que el loop lea mucho más allá del buffer del reporte, dentro de
+la asignación de `uhid_device`. El fix upstream limita el loop a
+`field->report_count` (`9aa237cf66495b2426ddde8532e9b08a0ed83aaa`, stable
+`eaa7d29341ef4b91e84ad097562982288a7c376c`). NVD lista CVE-2026-98499 con
+CVSS 3.1 8.1 HIGH, publicado el 2026-10-18.
 
-The value read is stored in `wacom_wac->serial[0]` and emitted to
-userspace as an `EV_MSC/MSC_SERIAL` event on the evdev node. The leak is
-read-only; it is used only to defeat KASLR and learn the heap base.
+El valor leído se guarda en `wacom_wac->serial[0]` y se emite a userspace
+como un evento `EV_MSC/MSC_SERIAL` en el nodo evdev. El leak es read-only;
+se usa solo para derrotar KASLR y conocer la base del heap.
 
-### 3.2 Reaching Wacom from `/dev/uhid`
+### 3.2 Llegar a Wacom desde `/dev/uhid`
 
-The exploit creates a virtual HID device through the `/dev/uhid` write ABI
-(`UHID_CREATE2` with an arbitrary report descriptor, then `UHID_INPUT2`).
-The descriptor must satisfy three runtime conditions:
+El exploit crea un dispositivo HID virtual mediante la ABI de escritura de
+`/dev/uhid` (`UHID_CREATE2` con un descriptor de reporte arbitrario, luego
+`UHID_INPUT2`). El descriptor debe cumplir tres condiciones de runtime:
 
-- a `HID_DG_PEN` application collection (`0x0D0002`),
-- a `HID_DG_STYLUS` physical collection (`0x0D0020`),
-- a `HID_DG_TOOLSERIALNUMBER` usage (`0x0D005B`), which sets
-  `WACOM_QUIRK_TOOLSERIAL` and maps the serial value to `MSC_SERIAL`,
-- 2-byte `Usage Minimum`/`Usage Maximum` items (`0x1A`/`0x2A`); 1-byte
-  variants silently truncate the usage list.
+- una colección de aplicación `HID_DG_PEN` (`0x0D0002`),
+- una colección física `HID_DG_STYLUS` (`0x0D0020`),
+- un usage `HID_DG_TOOLSERIALNUMBER` (`0x0D005B`), que activa
+  `WACOM_QUIRK_TOOLSERIAL` y mapea el valor serial a `MSC_SERIAL`,
+- items `Usage Minimum`/`Usage Maximum` de 2 bytes (`0x1A`/`0x2A`); las
+  variantes de 1 byte truncan silenciosamente la lista de usages.
 
-The device matches `wacom_features_HID_ANY_ID` with `BUS_USB`, vendor
-`0x056a`, product `0x0001`. No physical HID hardware is needed.
+El dispositivo coincide con `wacom_features_HID_ANY_ID` con `BUS_USB`,
+vendor `0x056a`, product `0x0001`. No hace falta hardware HID físico.
 
-### 3.3 5.4 layout and offsets
+### 3.3 Layout y offsets de 5.4
 
-The upstream PoC targeted a 6.12 vendor kernel where `uhid_device` is 9248
-bytes and `input2.data` is at offset 86 (`uhid + 88 + 4*idx`). On this 5.4
-kernel the object layout is smaller:
+El PoC upstream apuntaba a un kernel de vendor 6.12 donde `uhid_device`
+mide 9248 bytes y `input2.data` está en el offset 86
+(`uhid + 88 + 4*idx`). En este kernel 5.4 el layout del objeto es más
+pequeño:
 
-- `sizeof(struct uhid_device)` is 9232 bytes (`kmalloc` order-2 / 16 KB).
-- `input_buf` / `input2.data` is at `uhid + 0x40` / `uhid + 0x46`, so the
-  leaked 32-bit word for usage index `idx` is at `uhid + 72 + 4*idx`.
-- `waitq.head.next` is at `uhid + 0x1168` (4456), giving indices
-  **1096** (low) and **1097** (high).
-- `worker.func` is at `uhid + 0x23f8` (9208), giving indices **2284**
-  (low) and **2285** (high).
+- `sizeof(struct uhid_device)` es 9232 bytes (`kmalloc` order-2 / 16 KB).
+- `input_buf` / `input2.data` está en `uhid + 0x40` / `uhid + 0x46`, así
+  que la palabra de 32 bits filtrada para el índice de usage `idx` está en
+  `uhid + 72 + 4*idx`.
+- `waitq.head.next` está en `uhid + 0x1168` (4456), dando los índices
+  **1096** (bajo) y **1097** (alto).
+- `worker.func` está en `uhid + 0x23f8` (9208), dando los índices **2284**
+  (bajo) y **2285** (alto).
 
-These offsets were confirmed against the disassembly of `uhid_char_open`,
-`uhid_dev_create2`, and `uhid_char_write` in `kernel.elf` (see
+Estos offsets se confirmaron contra el desensamblado de `uhid_char_open`,
+`uhid_dev_create2` y `uhid_char_write` en `kernel.elf` (ver
 `analysis/uhid_worker_offset.txt`).
 
-### 3.4 Descriptor and slide math
+### 3.4 Descriptor y cálculo del slide
 
-The report declares a usage range starting at `0x0100`, followed by the
-ToolSerial usage at index `N`; the field has `Report Size = 32` and
-`Report Count = 1`. The vulnerable loop reaches `j = N`, so the extract
-offset is `8 + N*32` bits from `raw_data + 1`:
+El reporte declara un rango de usages que empieza en `0x0100`, seguido del
+usage ToolSerial en el índice `N`; el campo tiene `Report Size = 32` y
+`Report Count = 1`. El loop vulnerable alcanza `j = N`, así que el offset
+de extracción es `8 + N*32` bits desde `raw_data + 1`:
 
 ```
 byte offset from raw_data+1 = (8 + N*32) / 8
@@ -187,611 +191,613 @@ address in uhid_device       = 70 (input2.data) + 1 + byte offset
                              = uhid + 72 + 4*N
 ```
 
-Reading `N = 1096/1097` yields `waitq.head.next`, from which the
-`uhid_device` base is `value - 0x1168`. Reading `N = 2284/2285` yields
-`worker.func`. With `CONFIG_CFI_CLANG`, `INIT_WORK()` stores the CFI jump
-table thunk (`uhid_device_add_worker.cfi_jt` at link time
-`0xffffffc0117c3c94`), not the real function at `0xffffffc010e928cc`.
-Therefore the slide is computed against the thunk:
+Leer `N = 1096/1097` da `waitq.head.next`, desde donde la base de
+`uhid_device` es `value - 0x1168`. Leer `N = 2284/2285` da
+`worker.func`. Con `CONFIG_CFI_CLANG`, `INIT_WORK()` almacena el thunk de
+la jump table CFI (`uhid_device_add_worker.cfi_jt`, en tiempo de enlace
+`0xffffffc0117c3c94`), no la función real en `0xffffffc010e928cc`. Por
+lo tanto el slide se calcula contra el thunk:
 
 ```
 slide = leaked_worker_func - 0xffffffc0117c3c94
 ```
 
-Unlike the 6.12 example, the slide is 4 KB aligned rather than 2 MB
-aligned, because the comparison target is the CFI thunk. On the first
-successful port, the leaked value was `0xffffffc01181bc94`, giving
-`slide = 0x58000`. The PoC validates that the leaked heap pointer has the
-kernel shape (`value >> 48 == 0xffff`), that `uhid_device` is page-aligned,
-and that the slide is 4 KB aligned (see
+A diferencia del ejemplo 6.12, el slide está alineado a 4 KB en lugar de
+2 MB, porque el objetivo de comparación es el thunk CFI. En el primer port
+exitoso, el valor filtrado fue `0xffffffc01181bc94`, dando
+`slide = 0x58000`. El PoC valida que el puntero de heap filtrado tiene la
+forma de kernel (`value >> 48 == 0xffff`), que `uhid_device` está alineado
+a página y que el slide está alineado a 4 KB (ver
 `analysis/logs/poc_leak_5.4_retry_20261219-150713.txt`).
 
-A subtle 5.4–6.12 difference is the CFI thunk versus real function split:
-the real `uhid_device_add_worker` at `0xffffffc010e928cc` is not what is
-stored by `INIT_WORK()` on a CFI kernel, so the earlier check that treated
-the slide against the real function as "not 2 MB aligned" was a red
-herring. The correct invariant is the 4 KB-aligned slide against the CFI
-thunk.
+En 5.4–6.12, `INIT_WORK()` almacena el thunk CFI, no la función real
+`uhid_device_add_worker` (`0xffffffc010e928cc`); por eso el chequeo que
+comparaba el slide contra la función real y lo marcaba como "no alineado
+a 2 MB" era una pista falsa. El invariante correcto es el slide alineado
+a 4 KB contra el thunk CFI.
 
-## 4. Phase 2 — 8-byte arbitrary write: CVE-2026-99491
+## 4. Fase 2 — Escritura arbitraria de 8 bytes: CVE-2026-99491
 
-### 4.1 The use-after-free
+### 4.1 La use-after-free
 
-The wacom driver caches the sibling touch `input_dev` in
-`wacom_wac->shared->touch_input`. Removing the sibling frees that
-`input_dev` without clearing the cached pointer; the surviving pad device
-can still deliver reports to the freed object through
-`wacom_wac_pad_event()` → `input_report_switch()`. With `/dev/uhid`, the
-shell user controls both the sibling removal and the pad reports. The
-fix uses RCU around `touch_input` and calls `synchronize_rcu()` before
-freeing (`ef32877368a7013c060ef6bd03a30b6da2fe0c41`; 6.12 backport
-`1178927ffa54a1f9e52fa4e5974862023237fce6`). NVD published CVE-2026-99491
-on 2026-11-19.
+El driver Wacom cachea el `input_dev` táctil hermano en
+`wacom_wac->shared->touch_input`. Quitar el hermano libera ese `input_dev`
+sin limpiar el puntero cacheado; el dispositivo pad superviviente todavía
+puede entregar reportes al objeto liberado mediante
+`wacom_wac_pad_event()` → `input_report_switch()`. Con `/dev/uhid`, el
+usuario shell controla tanto la eliminación del hermano como los reportes
+del pad. El fix usa RCU alrededor de `touch_input` y llama a
+`synchronize_rcu()` antes de liberar
+(`ef32877368a7013c060ef6bd03a30b6da2fe0c41`; backport 6.12
+`1178927ffa54a1f9e52fa4e5974862023237fce6`). NVD publicó CVE-2026-99491
+el 2026-11-19.
 
-### 4.2 Reclaiming the freed `input_dev`
+### 4.2 Reclamando el `input_dev` liberado
 
-The freed object is in `kmalloc-2k` (`sizeof(struct input_dev) = 1576`).
-The PoC opens 24 `socketpair(AF_UNIX)` pairs, enlarges their buffers, and
-writes 1664-byte payloads so that skb data reclaims the freed slot. The
-spray is spread across CPUs and time (defaults 4096 writes over ~300 ms)
-because the actual `kfree` may be delayed until the input reader closes
-the evdev node. The payload is a fake `input_dev` with a controlled
-`vals` pointer and controlled bitmaps but no function pointers, so the
-subsequent report path does not require an indirect call and classic CFI
-never runs.
+El objeto liberado está en `kmalloc-2k` (`sizeof(struct input_dev) = 1576`).
+El PoC abre 24 pares `socketpair(AF_UNIX)`, agranda sus buffers y escribe
+payloads de 1664 bytes para que los datos de skb reclamen el slot liberado.
+El spray se reparte entre CPUs y en el tiempo (por defecto 4096 escrituras
+durante ~300 ms) porque el `kfree` real puede retrasarse hasta que el
+lector de input cierre el nodo evdev. El payload es un `input_dev` falso
+con puntero `vals` controlado y bitmaps controlados pero sin punteros a
+función, así que el camino posterior del reporte no requiere llamadas
+indirectas y el CFI clásico nunca corre.
 
-### 4.3 The two eight-byte stores
+### 4.3 Las dos escrituras de ocho bytes
 
-The surviving pad's MUTE report reaches `input_event()` and then
-`input_handle_event()`. Depending on the crafted state, two kinds of
-eight-byte stores can be produced at the arbitrary `vals` address:
+El reporte MUTE del pad superviviente llega a `input_event()` y luego a
+`input_handle_event()`. Según el estado manipulado, se pueden producir dos
+tipos de escrituras de ocho bytes en la dirección arbitraria `vals`:
 
-- **Switch word**: `EV_SW`, `SW_MUTE_DEVICE`, value 0 — bytes
-  `05 00 0e 00 00 00 00 00`. This is used for a controlled non-zero word
-  (e.g. capability words).
-- **SYN zero word**: with the inline `sw[]` state bit left clear, the
-  switch event is dropped and `input_sync()`'s `EV_SYN/SYN_REPORT` stores
-  eight clean zero bytes at `vals[0]`.
+- **Palabra de switch**: `EV_SW`, `SW_MUTE_DEVICE`, valor 0 — bytes
+  `05 00 0e 00 00 00 00 00`. Se usa para una palabra controlada no nula
+  (por ejemplo, palabras de capabilities).
+- **Palabra cero de SYN**: con el bit de estado de `sw[]` inline dejado
+  en cero, el evento de switch se descarta y el `EV_SYN/SYN_REPORT` de
+  `input_sync()` escribe ocho ceros limpios en `vals[0]`.
 
-On 5.4 the `input_dev` offsets differ from the 5.15 reference:
+En 5.4 los offsets de `input_dev` difieren de la referencia 5.15:
 
-| Field | 5.4 offset | Notes |
+| Campo | Offset 5.4 | Notas |
 |---|---:|---|
-| `evbit` | 40 (0x28) | same as 5.15 |
-| `swbit` | 200 (0xc8) | same |
-| `sw[]` | 464 (0x1d0) | same |
-| `event` | 496 (0x1f0) | same |
-| `grab` | 504 (0x1f8) | same |
-| `event_lock` | 512 (0x200) | same |
-| `num_vals` | **1512 (0x5e8)** | 8 bytes lower than 5.15 |
+| `evbit` | 40 (0x28) | igual que 5.15 |
+| `swbit` | 200 (0xc8) | igual |
+| `sw[]` | 464 (0x1d0) | igual |
+| `event` | 496 (0x1f0) | igual |
+| `grab` | 504 (0x1f8) | igual |
+| `event_lock` | 512 (0x200) | igual |
+| `num_vals` | **1512 (0x5e8)** | 8 bytes menos que 5.15 |
 | `max_vals` | **1516 (0x5ec)** | |
-| `vals` | **1520 (0x5f0)** | target pointer |
+| `vals` | **1520 (0x5f0)** | puntero objetivo |
 
-The `vals` pointer is the arbitrary write target. `grab` is zero, so the
-SYN event is harmless.
+El puntero `vals` es el objetivo de la escritura arbitraria. `grab` está
+en cero, así que el evento SYN es inocuo.
 
-### 4.4 Choosing the SELinux target
+### 4.4 Eligiendo el objetivo SELinux
 
-The original 99491 chain corrupted an `avc_node` to flip a cached
-`setenforce` decision, and the original 5.15 EXP also knows
-`selinux_state`. On this Samsung 5.4 build, `avc_denied()` and
-`sel_write_enforce()` actually consult a separate global:
+La cadena 99491 original corrompía un `avc_node` para dar vuelta una
+decisión cacheada de `setenforce`, y el EXP 5.15 original también conoce
+`selinux_state`. En este build Samsung 5.4, `avc_denied()` y
+`sel_write_enforce()` consultan en realidad un global separado:
 
 - `selinux_enforcing @ 0xffffffc013449414` (runtime
-  `0xffffffc013449414 + slide`), not `selinux_state + 1`.
-- `enforcing_setup` writes `0x13449418` and `0x13449414`;
-  `avc_denied` loads from `x11 + 0x414` with `x11=0x13449000` and returns
-  permissive when it is zero.
+  `0xffffffc013449414 + slide`), no `selinux_state + 1`.
+- `enforcing_setup` escribe `0x13449418` y `0x13449414`; `avc_denied`
+  carga desde `x11 + 0x414` con `x11=0x13449000` y devuelve permissive
+  cuando es cero.
 
-The first attempt against `selinux_state + 1` left `getenforce` at
-Enforcing. Switching the target to the global `selinux_enforcing` made
-`getenforce` flip from `Enforcing` to `Permissive` and
-`/sys/fs/selinux/enforce` change from 1 to 0, with no panic or reboot
+El primer intento contra `selinux_state + 1` dejó `getenforce` en
+Enforcing. Cambiar el objetivo al global `selinux_enforcing` hizo que
+`getenforce` pasara de `Enforcing` a `Permissive` y que
+`/sys/fs/selinux/enforce` cambiara de 1 a 0, sin panic ni reinicio
 (`analysis/logs/poc_write_5.4_selinux_global_retry_20261219-151613.txt`).
 
-The write primitive is probabilistic: reclaim misses can either retry
-safely or, in the worst case, hit an unrelated object and panic. The
-implementation reads back markers in the fake object (a switch-state
-marker and a SYN marker) and retries until the reclaim is observed
-(`sw=1 nv=1` / `syn_reclaim>0`). The boot-time script also adds 9-second
-evdev probe timeouts and retries to tolerate the heavy system load during
-early boot.
+La primitiva de escritura es probabilística: los fallos de reclaim pueden
+reintentarse de forma segura o, en el peor caso, golpear un objeto no
+relacionado y provocar panic. La implementación relee marcadores en el
+objeto falso (un marcador de estado de switch y un marcador SYN) y
+reintenta hasta observar el reclaim (`sw=1 nv=1` / `syn_reclaim>0`). El
+script de arranque también añade timeouts de sondeo evdev de 9 segundos y
+reintentos para tolerar la carga pesada del sistema durante el arranque
+temprano.
 
-## 5. KDP, DEFEX, and the capability-only pivot
+## 5. KDP, DEFEX y el pivote capability-only
 
-### 5.1 Why writing a normal credential fails
+### 5.1 Por qué falla escribir una credencial normal
 
-On this device `commit_creds` does not install the normal writable
-`struct cred` produced by `prepare_creds()`. If `kdp_cred_enable`
-(`0xffffffc0126c1df8`) is nonzero, `commit_creds`, `copy_creds`, and
-`override_creds` call `prepare_ro_creds()` and store a read-only KDP
-credential in `task->cred` / `task->real_cred`. That credential lives in
-`cred_jar_ro`, with separate `tsec_jar` and `usecnt_jar` allocations;
-the pages are protected in EL2 via `fastuh_call`. `kdp_assign_pgd`
-(`0xffffffc010f53c28`) registers the task's page table with EL2. A
-mismatch (`bp_task`, `bp_pgd`, `security`, `usecnt`) triggers a kernel
-panic such as `KDP CRED PROTECTION VIOLATION`.
+`commit_creds` no instala el `struct cred` normal de `prepare_creds()`.
+Si `kdp_cred_enable` (`0xffffffc0126c1df8`) es distinto de cero,
+`commit_creds`, `copy_creds` y `override_creds` llaman a
+`prepare_ro_creds()` y guardan una credencial KDP read-only en
+`task->cred` / `task->real_cred`. Vive en `cred_jar_ro`, con `tsec_jar` y
+`usecnt_jar` separados, protegidos en EL2 con `fastuh_call`.
+`kdp_assign_pgd` (`0xffffffc010f53c28`) registra la tabla de páginas de la
+tarea en EL2; una inconsistencia (`bp_task`, `bp_pgd`, `security`,
+`usecnt`) dispara `KDP CRED PROTECTION VIOLATION`.
 
-Two practical consequences were confirmed:
+Se confirmaron dos consecuencias prácticas:
 
-1. Writing euid/uid to zero inside `bprm->cred` before the commit is
-   rejected by the EL2 identity check, and in the tested 5.4 build a
-   double-lease attempt to do this ended in a kernel panic and reboot.
-   After that panic the experiment was stopped, not retried.
-2. The only identity the KDP transition accepts from a non-root caller is
-   one where the identity is not escalated by the write; capabilities can
-   be added without changing uid/gid/euid/egid.
+1. Escribir euid/uid a cero dentro de `bprm->cred` antes del commit es
+   rechazado por el chequeo de identidad de EL2, y en el build 5.4 probado
+   un intento de doble lease para hacerlo terminó en un panic de kernel y
+   reinicio. Tras ese panic el experimento se detuvo y no se reintentó.
+2. La única identidad que la transición KDP acepta desde un llamador no
+   root es aquella en la que la identidad no se escala con la escritura;
+   las capabilities sí se pueden añadir sin cambiar
+   uid/gid/euid/egid.
 
-### 5.2 Capability-only `bprm->cred`
+### 5.2 `bprm->cred` capability-only
 
-`poc_capmod` (derived from `caponly.c`) stalls an `execve` at
-`de_thread()` using `ptrace(PTRACE_O_TRACEEXIT)` on the thread-group
-leader and a non-leader thread performing `execve`. At that point
-`bprm->cred` has been through `prepare_exec_creds()` and
-`cap_bprm_set_creds()` but `install_exec_creds()`/`commit_creds()` have
-not run yet. The tracefs leak identifies the `bprm->cred` allocation
-(`prepare_creds` call site low 21 bits `0x188d74` with slide `0x58000`,
-`bytes_req=0xa8`). The UAF write then changes only the capability words:
+`poc_capmod` (derivado de `caponly.c`) detiene un `execve` en
+`de_thread()` usando `ptrace(PTRACE_O_TRACEEXIT)` sobre el líder del
+thread-group y un hilo no líder que hace `execve`. En ese punto
+`bprm->cred` ya pasó por `prepare_exec_creds()` y `cap_bprm_set_creds()`
+pero todavía no corrieron `install_exec_creds()`/`commit_creds()`. El leak
+de tracefs identifica la asignación de `bprm->cred` (call site
+`prepare_creds`, bits bajos 21 `0x188d74` con slide `0x58000`,
+`bytes_req=0xa8`). La escritura UAF luego cambia solo las palabras de
+capabilities:
 
-- three overlapping fixed words at `+0x36`, `+0x3a`, `+0x3e` produce
-  `CapEff = 0x0005000e0005000e` and `CapBnd = 0x000000000000000e`
-  (capabilities include `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`,
+- tres palabras fijas solapadas en `+0x36`, `+0x3a`, `+0x3e` producen
+  `CapEff = 0x0005000e0005000e` y `CapBnd = 0x000000000000000e`
+  (las capabilities incluyen `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`,
   `CAP_FOWNER`, `CAP_SYS_MODULE`, `CAP_SYS_CHROOT`, `CAP_MAC_ADMIN`,
   `CAP_SYSLOG`, `CAP_WAKE_ALARM`);
-- uid/gid/suid/sgid/euid/egid/fsuid/fsgid remain 2000.
+- uid/gid/suid/sgid/euid/egid/fsuid/fsgid permanecen en 2000.
 
-Because the identity does not change, KDP accepts the committed
-credential and the child survives with `uid=2000` but with
-`CAP_SYS_MODULE` and the other capabilities. The test output is in
-`analysis/logs/poc_caponly_write_20261219-172257.txt`. The child's
-`CapEff` was `0x0005000e0005000e`, `CapBnd` `0x0e`, and there was no panic
-or reboot.
+Como la identidad no cambia, KDP acepta la credencial commiteada y el hijo
+sobrevive con `uid=2000` pero con `CAP_SYS_MODULE` y las otras
+capabilities. La salida de la prueba está en
+`analysis/logs/poc_caponly_write_20261219-172257.txt`. El `CapEff` del
+hijo fue `0x0005000e0005000e`, `CapBnd` `0x0e`, y no hubo panic ni
+reinicio.
 
-This is the pivot that makes the rest of the chain possible from the
-`shell` domain: `CAP_SYS_MODULE` is now available to an in-process child,
-even though its uid is still 2000.
+Este es el pivote que hace posible el resto de la cadena desde el dominio
+`shell`: `CAP_SYS_MODULE` está ahora disponible para un hijo in-process,
+aunque su uid siga siendo 2000.
 
-### 5.3 Loading the KDP module and synchronizing DEFEX
+### 5.3 Cargando el módulo KDP y sincronizando DEFEX
 
-Loading an unsigned module from the `shell` domain is denied by SELinux's
-`capable` hook even when `CAP_SYS_MODULE` is present: `finit_module`
-returns `EPERM`. The chain first flips `selinux_enforcing` to zero with
-`poc_write_5.4` (Section 4), then loads `mod_kdp_root.ko` from the
-capability-only child. The module receives runtime addresses as module
-parameters (`prepare_ro_creds`, `kdp_assign_pgd`, `put_cred`,
-`get_task_creds`, `set_task_creds`, plus `real_cred_off=0x800` and
-`cred_off=0x808`).
+Cargar un módulo sin firma desde el dominio `shell` es denegado por el
+hook `capable` de SELinux incluso cuando `CAP_SYS_MODULE` está presente:
+`finit_module` devuelve `EPERM`. La cadena primero cambia
+`selinux_enforcing` a cero con `poc_write_5.4` (Sección 4), y luego carga
+`mod_kdp_root.ko` desde el hijo capability-only. El módulo recibe las
+direcciones de runtime como parámetros de módulo (`prepare_ro_creds`,
+`kdp_assign_pgd`, `put_cred`, `get_task_creds`, `set_task_creds`, más
+`real_cred_off=0x800` y `cred_off=0x808`).
 
-`mod_kdp_root` mirrors the KernelSU Samsung KDP design without being a
-KernelSU build:
+`mod_kdp_root` imita el diseño KernelSU Samsung KDP sin ser un build de
+KernelSU:
 
-1. `init_module` runs in the target child, records `current` and the old
-   credential, queues a work item on `system_wq`, and waits.
-2. The worker runs in a root kworker (`current_euid() == 0`). It calls
-   `prepare_creds()` to create a writable root credential, then
-   `prepare_ro_creds(rw, 0, target)` to ask EL2 for the read-only KDP
-   credential bound to the target.
-3. It updates `target->real_cred` / `target->cred` at offsets 0x800/0x808,
-   adjusts `user->processes` when the user changes, calls
-   `kdp_assign_pgd(target)`, aborts the temporary credential, and drops
-   the old credential twice.
-4. Back in the target, it calls `get_task_creds(target, ...)` and
-   `set_task_creds(target, 1, 1, 1, flags)` — the sentinel values used by
-   `ksu_samsung_defex_sync_current()` — so DEFEX PED observes the new root
-   identity instead of killing the process group on the next syscall.
+1. `init_module` corre en el hijo objetivo, guarda `current` y la
+   credencial antigua, encola un work item en `system_wq` y espera.
+2. El worker corre en un kworker root (`current_euid() == 0`). Llama a
+   `prepare_creds()` para crear una credencial root escribible, luego
+   `prepare_ro_creds(rw, 0, target)` para pedirle a EL2 la credencial KDP
+   read-only ligada al objetivo.
+3. Actualiza `target->real_cred` / `target->cred` en los offsets 0x800/0x808,
+   ajusta `user->processes` cuando cambia el usuario, llama a
+   `kdp_assign_pgd(target)`, aborta la credencial temporal y libera la
+   credencial antigua dos veces.
+4. De vuelta en el objetivo, llama a `get_task_creds(target, ...)` y
+   `set_task_creds(target, 1, 1, 1, flags)` — los valores centinela usados
+   por `ksu_samsung_defex_sync_current()` — para que DEFEX PED observe la
+   nueva identidad root en lugar de matar el process group en el siguiente
+   syscall.
 
-Without the DEFEX sync, the module loaded and the child died before
-printing any output (the parent saw SIGPIPE); with it, the child became
-`uid=0 euid=0`, `CapEff=CapPrm=CapBnd=0x0000003fffffffff`, and exited 0
-with no panic (`analysis/logs/poc_kdp_root_v2_20261219-182055.txt`).
+Sin la sincronización DEFEX, el módulo cargaba y el hijo moría antes de
+imprimir salida (el padre veía SIGPIPE); con ella, el hijo pasó a
+`uid=0 euid=0`, `CapEff=CapPrm=CapBnd=0x0000003fffffffff`, y salió 0 sin
+panic (`analysis/logs/poc_kdp_root_v2_20261219-182055.txt`).
 
-The calls to `prepare_ro_creds`, `kdp_assign_pgd`, `put_cred`,
-`get_task_creds`, and `set_task_creds` are made through
-`__attribute__((no_sanitize("cfi")))` wrappers that force a real `blr`.
-Those kernel functions have no `.cfi_jt` thunk because the kernel itself
-does not call them indirectly. The wrappers avoid a `__cfi_slowpath` type
-mismatch while preserving the correct shadow-call-stack prologue/epilogue.
+Las llamadas a `prepare_ro_creds`, `kdp_assign_pgd`, `put_cred`,
+`get_task_creds` y `set_task_creds` se hacen mediante wrappers
+`__attribute__((no_sanitize("cfi")))` que fuerzan un `blr` real. Esas
+funciones del kernel no tienen thunk `.cfi_jt` porque el kernel no las
+llama indirectamente. Los wrappers evitan un mismatch de tipo en
+`__cfi_slowpath` conservando el prólogo/epílogo correcto del shadow call
+stack.
 
-### 5.4 Why not usermode-helper or KernelSU?
+### 5.4 ¿Y usermode-helper o KernelSU?
 
-Two alternatives were investigated and rejected:
+Se investigaron dos alternativas y se descartaron:
 
-- **Usermode-helper forging**: `ghostlock-a17` and
-  `Root-My-Galaxy-Payloads` forge `work_struct` plus `subprocess_info` to
-  call `call_usermodehelper_exec_work`. This needs arbitrary pointer
-  writes and/or a workqueue list walk; the 99491 primitive only writes
-  eight bytes with a constrained value. On this device
-  `CONFIG_STATIC_USERMODEHELPER=y` also fixes the helper path to a
-  non-existent `/system/bin/umh/usermode-helper-replica`, and
-  `call_usermodehelper_exec` applies DEFEX checks. Not viable here.
-- **KernelSU 5.4**: `Root-My-Galaxy-Payloads` ships KernelSU modules for
-  5.10, 5.15, 6.1, and 6.6, not 5.4. KMI compatibility is not portable
-  across those versions, so a 5.4 build would still require the same
-  kernel source/vermagic/CRC work. A minimal 5.4 KDP module was a smaller
-  and more reliable step than porting all of KernelSU.
+- **Forjar usermode-helper**: `ghostlock-a17` y
+  `Root-My-Galaxy-Payloads` forjan `work_struct` + `subprocess_info` para
+  llamar a `call_usermodehelper_exec_work`. Requiere escrituras
+  arbitrarias de punteros y/o recorrer la workqueue; la primitiva 99491
+  solo escribe 8 bytes con un valor restringido. Además
+  `CONFIG_STATIC_USERMODEHELPER=y` fija el path a un inexistente
+  `/system/bin/umh/usermode-helper-replica`, y
+  `call_usermodehelper_exec` aplica DEFEX.
+- **KernelSU 5.4**: `Root-My-Galaxy-Payloads` trae builds para 5.10,
+  5.15, 6.1 y 6.6, no 5.4; la KMI no es portable y un build 5.4
+  requeriría el mismo trabajo de source/vermagic/CRC. El módulo KDP
+  mínimo era un paso más pequeño y fiable.
 
-The final design therefore remains a small, task-scoped KDP module, not a
-full KernelSU installation.
+El diseño final es un módulo KDP pequeño y task-scoped, no KernelSU completo.
 
-## 6. Building a 5.4 module on macOS
+## 6. Compilando un módulo 5.4 en macOS
 
-### 6.1 Source tree
+### 6.1 Árbol de fuentes
 
-Samsung's opensource portal blocks plain `curl` with a Cloudflare check,
-but the same upload is mirrored on Archive.org. The working combination
-was:
+El portal opensource de Samsung bloquea `curl` simple con Cloudflare,
+pero la subida está replicada en Archive.org: `SM-G990B_16_Opensource.zip`
+(árbol Linux 5.4.289, defconfig `r9q`) más
+`G990U3_OIZK2_combined.zip` (delta de 49 archivos para OIZK2). Se usó el
+`/proc/config.gz` del dispositivo tras `olddefconfig`; solo diferían
+algunos `CONFIG_*` y sondas del compilador. No se redistribuye source ni
+firmware de Samsung.
 
-- `SM-G990B_16_Opensource.zip` — a full Linux 5.4.289 kernel tree
-  (defconfig for `r9q`), and
-- `G990U3_OIZK2_combined.zip` — a 49-file delta for the OIZK2 build.
+### 6.2 Portabilidad del host macOS
 
-The device's `/proc/config.gz` was used as the build configuration after
-`olddefconfig`; only a few `CONFIG_*` symbols and compiler capability
-probes differed. No Samsung source or firmware is redistributed in this
-repository.
+El build se ejecutó en una Mac Intel con Android NDK r30 clang 21 y un
+wrapper de target aarch64 Linux. Las herramientas de host (`modpost`,
+`kconfig`, etc.) se compilaron con Apple clang del host. Fueron necesarios
+varios shims pequeños de compatibilidad: wrappers generados de `asm/*`
+para cabeceras `asm-generic` ausentes, un `elf.h` autocontenido armado con
+cabeceras del NDK, omitir `extract-cert` (sin OpenSSL y sin firma de
+módulos), deshabilitar `CONFIG_HEADERS_INSTALL` porque el `sed` de BSD
+falla en `headers_install`, y un rename de `uuid_t` por la colisión con
+`sys/types.h` de macOS en `file2alias.c`. Estos cambios afectan solo al
+árbol de build local.
 
-### 6.2 macOS host portability
+### 6.3 Vermagic, MODVERSIONS y CFI
 
-The build ran on an Intel Mac with the Android NDK r30 clang 21 and an
-aarch64 Linux target wrapper. Host tools (`modpost`, `kconfig`, etc.) were
-built with the host Apple clang. Several small compatibility shims were
-necessary: generated `asm/*` wrappers for missing `asm-generic` headers, a
-self-contained `elf.h` assembled from NDK headers, skipping
-`extract-cert` (no OpenSSL and no module signing), disabling
-`CONFIG_HEADERS_INSTALL` because BSD `sed` fails in `headers_install`, and
-a `uuid_t` rename for macOS's `sys/types.h` collision in `file2alias.c`.
-These changes affect only the local build tree.
-
-### 6.3 Vermagic, MODVERSIONS, and CFI
-
-The device kernel expects exactly:
+El kernel del dispositivo espera exactamente:
 
 ```
 5.4.289-qgki-32192773-abG990U3UESOIZK2 SMP preempt mod_unload modversions aarch64
 ```
 
-This was set through the generated `kernel.release`/`utsrelease.h`, not by
-hand-patching `.modinfo` (though `.modinfo` is a NUL-separated string
-section and can be patched if needed).
+Esto se fijó mediante los archivos generados `kernel.release`/
+`utsrelease.h`, no parcheando `.modinfo` a mano (aunque `.modinfo` es una
+sección de cadenas separadas por NUL y se puede parchear si hace falta).
 
-Samsung's source drop has no `Module.symvers`. The CRCs were reconstructed
-from the device's `kernel.elf`: locate `__ksymtab_<symbol>` entries in
-kallsyms (24-byte entries, alphabetical order), compute the matching index
-in `__kcrctab`, and read the 32-bit CRC. The result was validated with
-`genksyms` by compiling `kernel/module.o` and `kernel/printk/printk.o`;
-for example `module_layout` is `0xd7250e17` and `printk` is `0xc5850110`,
-matching the extracted table. The module's `__versions` section contains
-the required CRCs.
+El source drop de Samsung no trae `Module.symvers`. Los CRCs se
+reconstruyeron desde el `kernel.elf` del dispositivo: localizar las
+entradas `__ksymtab_<symbol>` en kallsyms (entradas de 24 bytes, orden
+alfabético), calcular el índice correspondiente en `__kcrctab` y leer el
+CRC de 32 bits. El resultado se validó con `genksyms` compilando
+`kernel/module.o` y `kernel/printk/printk.o`; por ejemplo `module_layout`
+es `0xd7250e17` y `printk` es `0xc5850110`, coincidiendo con la tabla
+extraída. La sección `__versions` del módulo contiene los CRCs requeridos.
 
-CFI was checked empirically rather than assumed. The device kernel was
-built with clang 11 and the module with clang 21, but the 64-bit CFI type
-hashes for the types used here match:
+CFI se verificó empíricamente en lugar de asumirse. El kernel del
+dispositivo se compiló con clang 11 y el módulo con clang 21, pero los
+hashes de tipo CFI de 64 bits para los tipos usados aquí coinciden:
 
 - `int (void)` module init (`FivE`): `0x02b3a43e29242445`
 - `work_func_t`: `0xaaf461adca6539ec`
 
-The module's `__cfi_check` contains both type IDs and maps `init_module`
-and `kdp_worker` correctly. Because the KDP helper functions have no CFI
-thunks, the no-sanitize wrappers described in Section 5.3 are used.
+El `__cfi_check` del módulo contiene ambos IDs de tipo y mapea `init_module`
+y `kdp_worker` correctamente. Como las funciones auxiliares KDP no tienen
+thunks CFI, se usan los wrappers no-sanitize descritos en la Sección 5.3.
 
-### 6.4 Stack protector and structure offsets
+### 6.4 Stack protector y offsets de estructuras
 
-The device kernel was produced with clang 11 and does not enable
-`CONFIG_STACKPROTECTOR_PER_TASK`; it uses the global
-`__stack_chk_guard`. `olddefconfig` on the newer tree enabled per-task
-stack protection, which would emit `-mstack-protector-guard=sysreg` and
-produce a module that does not match the device's stack layout. The
-per-task block was disabled locally in `arch/arm64/Makefile` for the
-module build, so the module uses the global canary.
+El kernel del dispositivo se produjo con clang 11 y no activa
+`CONFIG_STACKPROTECTOR_PER_TASK`; usa el canario global
+`__stack_chk_guard`. `olddefconfig` en el árbol más nuevo activó el stack
+protector per-task, que emitiría `-mstack-protector-guard=sysreg` y
+produciría un módulo que no coincide con el layout de stack del
+dispositivo. El bloque per-task se deshabilitó localmente en
+`arch/arm64/Makefile` para el build del módulo, así que el módulo usa el
+canario global.
 
-`struct cred` was verified with `BUILD_BUG_ON` checks (`uid@0x04`,
+`struct cred` se verificó con chequeos `BUILD_BUG_ON` (`uid@0x04`,
 `euid@0x14`, `cap_effective@0x38`, `security@0x78`, `user@0x80`,
-`user_ns@0x88`, `group_info@0x90`, `sizeof=0xa8`). `task_struct` offsets
-for `real_cred`/`cred` are 0x800/0x808, verified from the disassembly of
-`commit_creds` in `kernel.elf`.
+`user_ns@0x88`, `group_info@0x90`, `sizeof=0xa8`). Los offsets de
+`task_struct` para `real_cred`/`cred` son 0x800/0x808, verificados en el
+desensamblado de `commit_creds` en `kernel.elf`.
 
-## 7. Boot-time automation
+## 7. Automatización en el arranque
 
-### 7.1 Where the chain has to run
+### 7.1 Dónde tiene que ejecutarse la cadena
 
-The exploit must open `/dev/uhid` and read/write tracefs, which requires
-the `shell` user's supplementary groups (`uhid`, `readtracefs`) and the
-SELinux `shell` domain. An ordinary `untrusted_app` cannot. After a reboot
-SELinux is Enforcing, so the chain must also begin by running
-`poc_write_5.4` to set `selinux_enforcing=0`. That write is itself a CVE
-primitive and needs the same shell context.
+El exploit debe abrir `/dev/uhid` y leer/escribir tracefs, lo que requiere
+los grupos suplementarios del usuario `shell` (`uhid`, `readtracefs`) y el
+dominio SELinux `shell`. Una `untrusted_app` común no puede. Después de un
+reinicio SELinux está en Enforcing, así que la cadena también debe
+empezar ejecutando `poc_write_5.4` para poner `selinux_enforcing=0`. Esa
+escritura es en sí una primitiva de CVE y necesita el mismo contexto
+shell.
 
-The device has no `com.sdet.fotaagent` package, so Shizuku-Next's Samsung
-system-UID start path is unavailable. The automation therefore has two
-actors:
+El dispositivo no tiene el paquete `com.sdet.fotaagent`, así que el
+camino de inicio por system UID de Samsung de Shizuku-Next no está
+disponible. Por lo tanto, la automatización tiene dos actores:
 
-1. **Shizuku-Next** (`moe.shizuku.privileged.api`, v14.0.46-next) runs as
-   the shell user. It is configured with the built-in wireless-debugging
-   start method, a saved device authorization, start-on-boot enabled, and
-   the watchdog enabled. On boot it re-enables wireless debugging and
-   starts `shizuku_server` (uid 2000) without a host.
-2. **BootRoot** (`dev.local.bootroot`) is a small Android app that
-   receives `BOOT_COMPLETED`. Because a long-running broadcast receiver is
-   killed by Android's broadcast timeout, it immediately starts a
-   `specialUse` foreground service (`BootService`). The service waits for
-   the Shizuku binder, retries `checkSelfPermission()` to avoid the
-   provider attach race (`Not an attached client`), and invokes
-   `/data/local/tmp/auto_root_cmd.sh` through `Shizuku.newProcess`.
+1. **Shizuku-Next** (`moe.shizuku.privileged.api`, v14.0.46-next) corre
+   como usuario shell. Está configurado con el método de inicio por
+   wireless debugging integrado, una autorización de dispositivo guardada,
+   start-on-boot activado y el watchdog activado. En el arranque vuelve a
+   habilitar wireless debugging e inicia `shizuku_server` (uid 2000) sin
+   necesidad de un host.
+2. **BootRoot** (`dev.local.bootroot`) es una app Android pequeña que
+   recibe `BOOT_COMPLETED`. Como un broadcast receiver de larga duración
+   es matado por el timeout de broadcast de Android, inmediatamente inicia
+   un foreground service `specialUse` (`BootService`). El service espera
+   al binder de Shizuku, reintenta `checkSelfPermission()` para evitar la
+   carrera de attach del provider (`Not an attached client`) e invoca
+   `/data/local/tmp/auto_root_cmd.sh` mediante `Shizuku.newProcess`.
 
-### 7.2 Shizuku-Next setup notes
+### 7.2 Notas de configuración de Shizuku-Next
 
-The wireless-debugging GUI path enables the toggle through Developer
-options and accepts "Allow always on this network"; writing
-`adb_wifi_enabled` directly from a shell setting can be reverted by the
-system on this build. Shizuku-Next's automatic authorization helper scans
-the system Settings UI for English labels ("Wireless debugging", "Pair
-device with pairing code"). On a Spanish device, setting only
-`com.android.settings` to `en-US` with `cmd locale set-app-locales` lets
-the helper complete, after which the per-app locale can be reset. The
-saved authorization key makes subsequent boots unattended.
+El camino GUI de wireless debugging activa el switch en Developer options
+y acepta "Allow always on this network"; escribir `adb_wifi_enabled`
+directamente desde shell puede ser revertido por el sistema. El helper de
+Shizuku-Next escanea Settings buscando etiquetas en inglés ("Wireless
+debugging", "Pair device with pairing code"); en un dispositivo en
+español, poner `com.android.settings` en `en-US` con
+`cmd locale set-app-locales` permite completar el helper, y luego se
+puede resetear el locale per-app. La autorización guardada permite los
+arranques posteriores sin intervención.
 
-### 7.3 The boot script
+### 7.3 El script de arranque
 
-`/data/local/tmp/auto_root_cmd.sh` redirects all output to
-`/sdcard/auto_root_log.txt` and performs:
+`/data/local/tmp/auto_root_cmd.sh` redirige toda la salida a
+`/sdcard/auto_root_log.txt` y realiza:
 
-1. Wait up to 20 seconds for the boot load average to fall below 15.
-2. Up to five attempts of `poc_write_5.4 --selinux-only
-   --enforcing-global --spray 4096 --spread 300`, checking `getenforce ==
-   Permissive` after each attempt.
-3. Up to three attempts of `poc_capmod --write-caps
+1. Espera hasta 20 segundos a que la load average del arranque baje de 15.
+2. Hasta cinco intentos de `poc_write_5.4 --selinux-only
+   --enforcing-global --spray 4096 --spread 300`, comprobando
+   `getenforce == Permissive` después de cada intento.
+3. Hasta tres intentos de `poc_capmod --write-caps
    --load-kdp-root /data/local/tmp/mod_kdp_root.ko --shell-cmd 'id;
    getenforce; sed -n "/^Uid:/p;/^Gid:/p;/^Cap/p" /proc/self/status; echo
-   AUTO_ROOT_DONE'`, stopping once `/proc/modules` shows `mod_kdp_root`.
+   AUTO_ROOT_DONE'`, deteniéndose cuando `/proc/modules` muestra
+   `mod_kdp_root`.
 
-The 9-second evdev probe timeout and retries were added after early boot
-tests failed with `no evdev node for anchor index 2285` while the system
-was under heavy boot load; the original 3-second timeout was too short.
+El timeout de sondeo evdev de 9 segundos y los reintentos se añadieron
+después de que las pruebas de arranque temprano fallaran con
+`no evdev node for anchor index 2285` mientras el sistema estaba bajo
+carga pesada de boot; el timeout original de 3 segundos era demasiado
+corto.
 
-### 7.4 Timing, reliability, and observed failures
+### 7.4 Tiempos, fiabilidad y fallos observados
 
-Successful boot runs logged:
+Las ejecuciones exitosas de arranque registraron:
 
-- `boot_completed` 20:09:30 → `auto_root end` 20:10:24 (about 54 s)
-- `boot_completed` 20:24:53 → `auto_root end` 20:25:56 (about 63 s)
-- `boot_completed` 20:51:35 → `auto_root end` 20:52:27 (about 52 s)
+- `boot_completed` 20:09:30 → `auto_root end` 20:10:24 (unos 54 s)
+- `boot_completed` 20:24:53 → `auto_root end` 20:25:56 (unos 63 s)
+- `boot_completed` 20:51:35 → `auto_root end` 20:52:27 (unos 52 s)
 
-The log ends with `uid=0(root)`, `Permissive`, full capabilities, and
-`AUTO_ROOT_DONE` (`analysis/logs/s13_test_final_auto_root_log.txt`). A
-manual "Run now" from a clean Enforcing state took about 32 seconds when
-the load was low; the UI shows a Material 3 Expressive loading indicator
-while it runs.
+El log termina con `uid=0(root)`, `Permissive`, capabilities completas y
+`AUTO_ROOT_DONE` (`analysis/logs/s13_test_final_auto_root_log.txt`). Un
+"Run now" manual desde un estado limpio en Enforcing tardó unos 32
+segundos cuando la carga era baja; la UI muestra un loading indicator
+Material 3 Expressive mientras corre.
 
-Failures encountered and fixed along the way are worth recording:
+Los fallos encontrados y corregidos durante el camino merecen registrarse:
 
-- **Short evdev timeout**: `poc_write_5.4` and `poc_capmod` originally used
-  a 3-second wait for the wacom probe to create an evdev node; under boot
-  load the node appeared later, producing `KASLR leak failed`. Both were
-  rebuilt with 9-second timeouts, and the script retries.
-- **Broadcast timeout**: an early BootRoot receiver waited inside
-  `goAsync()` for the whole chain; Android's broadcast timeout killed the
-  client and Shizuku terminated the remote process mid-script. Moving to a
-  foreground service fixed the lifetime.
-- **Incremental install crash**: installing the research APK with ADB's
-  default incremental install path crashed `system_server` on this device
-  (`Failure calling service package: Broken pipe`). `adb install
-  --no-incremental -r` works reliably.
-- **Deferred BOOT_COMPLETED after force-stop**: on Android 16, relaunching
-  an app after `adb force-stop` delivers the pending boot broadcast, which
-  starts `BootService` even when the Activity is opened manually. This is
-  a system behavior, not a UI bug, and is documented for testers.
+- **Timeout evdev corto**: `poc_write_5.4` y `poc_capmod` usaban
+  originalmente una espera de 3 segundos para que el probe de Wacom
+  creara un nodo evdev; bajo carga de arranque el nodo aparecía más tarde,
+  produciendo `KASLR leak failed`. Ambos se recompilaron con timeouts de
+  9 segundos y el script reintenta.
+- **Timeout de broadcast**: un receiver temprano de BootRoot esperaba en
+  `goAsync()` toda la cadena; el timeout de Android mataba al cliente y
+  Shizuku cortaba el proceso remoto. Pasar a un foreground service
+  corrigió la vida del proceso.
+- **Crash de instalación incremental**: el APK instalado con el camino
+  incremental por defecto de ADB rompía `system_server` (`Failure calling
+  service package: Broken pipe`); `adb install --no-incremental -r` es
+  fiable.
+- **BOOT_COMPLETED diferido tras force-stop**: en Android 16, relanzar una
+  app tras `adb force-stop` entrega el broadcast pendiente e inicia
+  `BootService` incluso al abrir la Activity manualmente. Es
+  comportamiento del sistema, no un fallo de UI.
 
-### 7.5 BootRoot UI
+### 7.5 UI de BootRoot
 
-The manager app was rebuilt with Gradle 8.14 and Material Components
-1.14.0 using `Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar`.
-The UI includes a status card (Shizuku running/stopped, auto-root
-enabled/disabled, last result), a large `MaterialSwitch` for
-`Auto-root on boot`, pill-shaped Run now / View log / Uninstall
-everything buttons, a Material loading indicator, a scrollable log dialog
-with Copy, Snackbars, a "Shizuku not running" banner with an Open Shizuku
-button, and spring animations. The switch is stored in app-private
-SharedPreferences; the boot service reads it before running. Dynamic color
-works through Material's `DynamicColors` theme; on the Samsung test device
-the system palette had to be refreshed through Samsung's color-palette
-settings before the app's dynamic palette changed from blue/lavender to
-orange/gold.
+La app manager se reconstruyó con Gradle 8.14 y Material Components
+1.14.0 usando
+`Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar`. La UI
+incluye una tarjeta de estado (Shizuku corriendo/detenido, auto-root
+activado/desactivado, último resultado), un `MaterialSwitch` grande para
+`Auto-root on boot`, botones pill Run now / View log / Uninstall
+everything, un loading indicator de Material, un diálogo de log
+scrollable con Copy, Snackbars, un banner de "Shizuku not running" con un
+botón Open Shizuku, y animaciones spring. El switch se guarda en
+SharedPreferences privadas de la app; el service de arranque lo lee antes
+de correr. El color dinámico funciona con el tema
+`DynamicColors` de Material; en el dispositivo Samsung de prueba hubo que
+refrescar la paleta del sistema mediante los ajustes de paleta de color de
+Samsung antes de que la paleta dinámica de la app cambiara de
+azul/lavanda a naranja/dorado.
 
-## 8. Final state, limitations, and responsible disclosure
+## 8. Estado final, limitaciones y divulgación responsable
 
-### 8.1 What works
+### 8.1 Qué funciona
 
-On the tested SM-G990U3 build:
+En el SM-G990U3 probado:
 
-- KASLR and `uhid_device` heap leaks work from the `shell` domain.
-- The 8-byte UAF write works and can clear Samsung's global
-  `selinux_enforcing`, turning SELinux Permissive without a panic.
-- The capability-only `bprm->cred` patch gives the shell child
-  `CAP_SYS_MODULE` while keeping uid 2000, surviving KDP/EL2.
-- A minimal external module using `prepare_ro_creds` + `kdp_assign_pgd`
-  plus DEFEX sync produces a `uid=0` process with full capabilities.
-- `BootRoot` + Shizuku-Next re-applies the chain automatically at boot in
-  about a minute.
-- The bootloader stays locked, the device stays usable across reboots, and
-  the observed Knox warranty bit remains `0x0`; `/system` and partitions
-  are untouched.
-- The manager app has an on/off toggle, manual Run now, log viewer, and a
-  clean uninstall script.
+- Los leaks de KASLR y del heap de `uhid_device` funcionan desde el
+  dominio `shell`.
+- La escritura UAF de 8 bytes funciona y puede limpiar el global
+  `selinux_enforcing` de Samsung, poniendo SELinux en Permissive sin
+  panic.
+- El parche capability-only de `bprm->cred` da al hijo shell
+  `CAP_SYS_MODULE` manteniendo uid 2000 y sobreviviendo a KDP/EL2.
+- Un módulo externo mínimo que usa `prepare_ro_creds` + `kdp_assign_pgd`
+  más el sync DEFEX produce un proceso `uid=0` con capabilities completas.
+- `BootRoot` + Shizuku-Next re-aplican la cadena automáticamente en el
+  arranque en aproximadamente un minuto.
+- El bootloader sigue bloqueado, el dispositivo sigue usable entre
+  reinicios y el Knox warranty bit observado permanece en `0x0`;
+  `/system` y las particiones no se tocan.
+- La app manager tiene toggle on/off, Run now manual, visor de log y un
+  script de desinstalación limpio.
 
-### 8.2 What does not work, or remains limited
+### 8.2 Qué no funciona o queda limitado
 
-This is the honest part, and it matters more than the success output:
+Esta es la parte honesta, y importa más que la salida de éxito:
 
-- **SELinux must be Permissive.** `selinux_capable` denies
-  `CAP_SYS_MODULE` to the `shell` domain, so `finit_module` fails with
-  `EPERM` while Enforcing. The chain flips the global enforcement switch
-  first and leaves it Permissive. There is no working way in this chain to
-  revert it from inside the root context.
-- **The root credential is in `u:r:kernel:s0`.** With Enforcing active, a
-  root shell inherits open file descriptors from `u:r:shell:s0`; SELinux
-  denies `FD__USE` on those descriptors. Opening new file descriptors or a
-  new PTY after the credential change allows basic I/O and builtins, but
-  executing binaries from `/system/bin` fails (rc 127), creating files in
-  `/data/local/tmp` gives `EACCES`, and writing to
-  `/sys/fs/selinux/enforce` gives `EACCES`. A functional Enforcing shell
-  would need a proper SELinux domain such as `u:r:ksu:s0` or a policy
-  change, neither of which is implemented here.
-- **No persistent root or `su` daemon.** The module lives in memory and is
-  unloaded by reboot. The boot app re-applies the chain, but there is no
-  KernelSU-style manager, su binary, or `/data/adb` installation. The
-  process ends after verification.
-- **Device and build specificity.** The offsets, module vermagic, CRCs,
-  CFI type IDs, KDP addresses, and `selinux_enforcing` location are tied to
-  `SM-G990U3` / `G990U3UESOIZK2` / Linux 5.4.289-qgki. Other builds require
-  re-derivation from their own `kernel.elf` and firmware.
-- **CVE dependency.** Both CVE-2026-98499 and CVE-2026-99491 are public;
-  the target build lacks their fixes. A future Samsung update that includes
-  the Wacom fixes will break the chain. The module also requires the
-  kernel's module loader and the presence of `prepare_ro_creds` /
-  `kdp_assign_pgd`; a device without KDP or with module loading disabled
-  would need a different path.
-- **Reliability.** The 99491 reclaim is probabilistic. The implementation
-  verifies each write by residue and retries, but a missed reclaim can
-  still panic on a bad object. Early boot load is the worst time for this,
-  which is why the boot script waits for load averages to drop and retries.
-  The boot trigger still assumes a boot window of roughly 50–65 seconds.
-- **Uninstall test.** `scripts/uninstall_all.sh` is idempotent and printed
-  each step, and its syntax was checked, but the full destructive uninstall
-  was intentionally not executed during the final polish session; it is
-  provided as a documented script to run on a device the owner is willing
-  to reset.
-- **Module build environment.** The module was built on macOS with shims
-  for host headers and tools. A Linux host using the same Samsung source
-  and toolchain is simpler; the shims are not included here because they
-  are host-specific and the Samsung source tree is not redistributed.
+- **SELinux debe estar en Permissive.** `selinux_capable` deniega
+  `CAP_SYS_MODULE` al dominio `shell`, así que `finit_module` falla con
+  `EPERM` mientras está Enforcing. La cadena cambia primero el switch
+  global de enforcement y lo deja en Permissive. No hay forma funcional en
+  esta cadena de revertirlo desde dentro del contexto root.
+- **La credencial root está en `u:r:kernel:s0`.** Con Enforcing activo,
+  una shell root hereda descriptores abiertos por `u:r:shell:s0`; SELinux
+  deniega `FD__USE` sobre esos descriptores. Abrir descriptores nuevos o
+  una PTY nueva después del cambio de credencial permite E/S básica y
+  builtins, pero ejecutar binarios de `/system/bin` falla (rc 127), crear
+  archivos en `/data/local/tmp` da `EACCES` y escribir en
+  `/sys/fs/selinux/enforce` da `EACCES`. Una shell funcional en Enforcing
+  necesitaría un dominio SELinux propio como `u:r:ksu:s0` o un cambio de
+  política, ninguno implementado aquí.
+- **Sin root persistente ni daemon `su`.** El módulo vive en memoria y el
+  reinicio lo descarga. La app de boot re-aplica la cadena, pero no hay un
+  manager estilo KernelSU, binario `su` ni instalación en `/data/adb`. El
+  proceso termina tras la verificación.
+- **Especificidad de dispositivo y build.** Los offsets, vermagic del
+  módulo, CRCs, IDs de tipo CFI, direcciones KDP y ubicación de
+  `selinux_enforcing` están atados a `SM-G990U3` / `G990U3UESOIZK2` /
+  Linux 5.4.289-qgki. Otros builds requieren re-derivar desde su propio
+  `kernel.elf` y firmware.
+- **Dependencia de CVE.** CVE-2026-98499 y CVE-2026-99491 son públicos; el
+  build objetivo carece de sus fixes. Una futura actualización de Samsung
+  que incluya los fixes de Wacom romperá la cadena. El módulo también
+  requiere el loader de módulos del kernel y la presencia de
+  `prepare_ro_creds` / `kdp_assign_pgd`; un dispositivo sin KDP o con la
+  carga de módulos deshabilitada necesitaría otro camino.
+- **Fiabilidad.** El reclaim 99491 es probabilístico. La implementación
+  verifica cada escritura por residuo y reintenta, pero un reclaim fallido
+  todavía puede provocar panic sobre un objeto malo. La carga del arranque
+  temprano es el peor momento para esto, por eso el script de boot espera
+  a que baje la load average y reintenta. El trigger de boot todavía
+  asume una ventana de arranque de unos 50–65 segundos.
+- **Prueba del desinstalador.** `scripts/uninstall_all.sh` es idempotente
+  y su sintaxis se comprobó, pero la desinstalación destructiva completa
+  no se ejecutó durante la sesión de pulido; se provee como script
+  documentado para un dispositivo que el propietario acepte resetear.
+- **Entorno de build del módulo.** Se compiló en macOS con shims de host;
+  un host Linux con el mismo source y toolchain es más simple. Los shims
+  no se incluyen porque son específicos del host y el árbol de Samsung no
+  se redistribuye.
 
-### 8.3 Responsible disclosure
+### 8.3 Divulgación responsable
 
-Both kernel vulnerabilities are public:
+Ambas vulnerabilidades de kernel son públicas:
 
-| CVE | Published (NVD) | NVD status at time of writing | Fix commits |
+| CVE | Publicado (NVD) | Estado NVD al escribir esto | Commits de fix |
 |---|---|---|---|
-| CVE-2026-98499 | 2026-10-18 | Received; CVSS 3.1 8.1 HIGH | upstream `9aa237cf66495b2426ddde8532e9b08a0ed83aaa`; stable per NVD refs including `eaa7d29341ef4b91e84ad097562982288a7c376c` |
-| CVE-2026-99491 | 2026-11-19 | Received | upstream `ef32877368a7013c060ef6bd03a30b6da2fe0c41`; 6.12 backport `1178927ffa54a1f9e52fa4e5974862023237fce6` |
+| CVE-2026-98499 | 2026-10-18 | Received; CVSS 3.1 8.1 HIGH | upstream `9aa237cf66495b2426ddde8532e9b08a0ed83aaa`; refs stable de NVD incluyen `eaa7d29341ef4b91e84ad097562982288a7c376c` |
+| CVE-2026-99491 | 2026-11-19 | Received | upstream `ef32877368a7013c060ef6bd03a30b6da2fe0c41`; backport 6.12 `1178927ffa54a1f9e52fa4e5974862023237fce6` |
 
-The device's reported patch level is 2026-11-05 and the build does not
-contain the fixes; both exploits were verified against it. The
-Samsung-specific step — loading a minimal module with the capability-only
-credential to call Samsung's own KDP API — is not a separate unpatched
-memory-corruption 0-day; it is an abuse of an exposed vendor interface made
-reachable by the public write primitive. No undisclosed kernel 0-day is
-included in this repository. See `responsible_disclosure.md` for the full
-disclosure record and links.
+El nivel de parche reportado del dispositivo es 2026-11-05 y el build no
+contiene los fixes; ambos exploits se verificaron contra él. El paso
+específico de Samsung — cargar un módulo mínimo con la credencial
+capability-only para llamar a la API KDP propia de Samsung — no es un 0-day
+separado de corrupción de memoria sin parchear; es un abuso de una interfaz
+de vendor expuesta que se vuelve alcanzable por la primitiva pública de
+escritura. Este repositorio no incluye ningún 0-day de kernel no
+divulgado. Consulta `responsible_disclosure.md` para el registro completo
+de divulgación y enlaces.
 
-## 9. Related work
+## 9. Trabajo relacionado
 
-- **CVE-2026-98499 / CVE-2026-99491 upstream research** by `woshigenm`:
-  the 6.12 and 5.15 PoCs and the analysis that identified the Wacom OOB
-  read and sibling-`input_dev` UAF. The 5.4 ports in this repository are
-  derived from those public works.
-- **KernelSU** and **Root-My-Galaxy-Payloads**: the Samsung KDP/RKP/DEFEX
-  patch shows the `prepare_ro_creds` + `kdp_assign_pgd` +
-  `ksu_samsung_defex_sync_current` pattern used by this module.
-- **S24U-99491-RootTimer** (`mense/S24U-99491-RootTimer`): a port of the
-  same 99491 class to a newer Samsung kernel; it independently established
-  that an identity-changing cred patch triggers KDP's EL2 `uid_checking`
-  panic and that a capability-only patch avoids it.
-- **ghostlock-a17** (`mobilehackinglab/ghostlock-a17`): a 6.12 Samsung
-  research chain that uses usermode-helper forging. Its requirements (a
-  full arbitrary read/write primitive) are why that route was rejected
-  here.
+- **CVE-2026-98499 / CVE-2026-99491, investigación upstream** de
+  `woshigenm`: PoCs para 6.12/5.15 y el análisis del OOB read de Wacom y
+  la UAF del `input_dev` hermano; los ports 5.4 derivan de esos trabajos.
+- **KernelSU** y **Root-My-Galaxy-Payloads**: el patch Samsung
+  KDP/RKP/DEFEX muestra el patrón `prepare_ro_creds` + `kdp_assign_pgd` +
+  `ksu_samsung_defex_sync_current` usado por este módulo.
+- **S24U-99491-RootTimer** (`mense/S24U-99491-RootTimer`): port de la
+  clase 99491 a un kernel Samsung más nuevo; mostró que el cambio de
+  identidad dispara el panic `uid_checking` de KDP y que capability-only
+  lo evita.
+- **ghostlock-a17** (`mobilehackinglab/ghostlock-a17`): cadena Samsung
+  6.12 con forging de usermode-helper; requiere lectura/escritura
+  arbitraria completa, por eso se descartó aquí.
 - **Shizuku / Shizuku-Next** (`RikkaApps/Shizuku`,
-  `rushiranpise/Shizuku-Next`): the ADB-shell IPC layer that lets a
-  user-installed app execute a command in the `shell` domain, and its
-  wireless-debugging start-on-boot path.
-- **UniRoot-Next** (`MahanYTT/UniRoot-Next`) and community KernelSU
-  payload projects: broader Samsung/GKI rooting managers; this work is not
-  a drop-in replacement for them and is intentionally scoped to one 5.4
-  device.
-- **DirtyFrag** (`v4bel/dirtyfrag`) and other recent Android LPE research
-  were consulted for background on allocator/primitive design.
+  `rushiranpise/Shizuku-Next`): IPC de ADB-shell para ejecutar comandos
+  en el dominio `shell` y arranque por wireless debugging.
+- **UniRoot-Next** (`MahanYTT/UniRoot-Next`) y payloads KernelSU:
+  managers de rooting más amplios para Samsung/GKI; este trabajo está
+  acotado a un dispositivo 5.4.
+- **DirtyFrag** (`v4bel/dirtyfrag`) y otra investigación LPE reciente se
+  consultaron como contexto de diseño de primitivas/allocator.
 
-## 10. Reproducibility and verification
+## 10. Reproducibilidad y verificación
 
-The public repository contains only sanitized sources, analysis notes,
-selected raw logs, and UI screenshots. It does not contain firmware,
-`boot.img`, `kernel.elf`, Samsung source, prebuilt binaries, `.ko` files,
-APKs, keystores, or signing passwords.
+El repositorio público contiene solo fuentes sanitizadas, notas de
+análisis, logs crudos seleccionados y capturas de UI. No contiene
+firmware, `boot.img`, `kernel.elf`, source de Samsung, binarios
+precompilados, archivos `.ko`, APKs, keystores ni contraseñas de firma.
 
-A high-level reproduction on an owned SM-G990U3 with the same build:
+Una reproducción de alto nivel en un SM-G990U3 propio con el mismo build:
 
-1. Extract the kernel from your own firmware copy and produce
-   `kernel.elf`/`kallsyms` (tools such as `unpack_bootimg` and
-   `vmlinux-to-elf`); derive the link-time symbols for your build.
-2. Build `poc_leak_5.4` and verify the leak and slide from the `shell`
-   domain.
-3. Build `poc_write_5.4` and verify that `getenforce` changes to
-   Permissive with the global `selinux_enforcing` target.
-4. Obtain the matching Samsung 5.4.289 source tree and apply the OIZK2
-   delta; build `mod_kdp_root.ko` with exact vermagic, reconstructed
-   MODVERSIONS CRCs, and the CFI/stack-protector settings from Section 6.
-5. Build `poc_capmod`; run it with the runtime addresses of
-   `prepare_ro_creds`, `kdp_assign_pgd`, `put_cred`, `get_task_creds`, and
-   `set_task_creds`; verify `uid=0` and capabilities.
-6. Install Shizuku-Next, authorize it in wireless debugging, enable
-   start-on-boot and watchdog.
-7. Build and install `src/bootroot` with the same application ID or your
-   own; grant it Shizuku API access; install it once and authorize it.
-8. Place `auto_root_cmd.sh`, `mod_kdp_root.ko`, and the built PoCs in
-   `/data/local/tmp`; test with the app's **Run now** from a clean Enforcing
-   state first.
-9. Reboot with the toggle enabled and check:
-   `getenforce` == `Permissive`; `/proc/modules` contains `mod_kdp_root`;
-   `/sdcard/auto_root_log.txt` contains `uid=0(root)` and
-   `AUTO_ROOT_DONE`; BootRoot UI shows the completed status.
-10. To remove the setup, review and run `scripts/uninstall_all.sh` from a
-    root shell or with adb; it stops the app, uninstalls BootRoot and
-    Shizuku-Next, removes work files and grants, disables wireless
-    debugging, clears the relevant accessibility entry, attempts `rmmod`,
-    and reboots.
+1. Extrae `kernel.elf`/`kallsyms` de tu propio firmware (por ejemplo con
+   `unpack_bootimg` y `vmlinux-to-elf`) y deriva los símbolos de enlace.
+2. Compila `poc_leak_5.4` y verifica el leak y el slide desde `shell`.
+3. Compila `poc_write_5.4` y verifica que `getenforce` pasa a Permissive
+   con el global `selinux_enforcing`.
+4. Obtén el source Samsung 5.4.289 + delta OIZK2 y compila
+   `mod_kdp_root.ko` con vermagic, CRCs, CFI y stack-protector de la
+   Sección 6.
+5. Compila `poc_capmod`; ejecútalo con las direcciones de runtime de
+   `prepare_ro_creds`, `kdp_assign_pgd`, `put_cred`, `get_task_creds` y
+   `set_task_creds`; verifica `uid=0` y capabilities.
+6. Instala Shizuku-Next, autorízalo en wireless debugging y activa
+   start-on-boot y watchdog.
+7. Compila e instala `src/bootroot`; ábrelo una vez y autorízalo en
+   Shizuku.
+8. Coloca `auto_root_cmd.sh`, `mod_kdp_root.ko` y los PoCs en
+   `/data/local/tmp`; prueba con **Run now** desde Enforcing limpio.
+9. Reinicia con el toggle activado y comprueba `getenforce` Permissive,
+   `mod_kdp_root` en `/proc/modules`, `uid=0(root)` y `AUTO_ROOT_DONE` en
+   `/sdcard/auto_root_log.txt`, y estado completado en la UI.
+10. Para deshacer, revisa y ejecuta `scripts/uninstall_all.sh` (rollback
+    completo documentado en el README).
 
-Important checks for any reproduction: the module must be loaded only
-after SELinux is Permissive; never use the identity-changing `bprm->cred`
-patch (it can panic KDP's EL2 check); and expect a temporary loss of
-wireless debugging/Shizuku startup if the system rejects direct setting
-writes from shell. The app's Toggle OFF + reboot path is verified to skip
-the chain (Enforcing, no module, no log), so the experiment can be left in
-a non-root state between tests.
+Chequeos importantes para cualquier reproducción: el módulo debe cargarse
+solo después de que SELinux esté Permissive; nunca uses el parche de
+identidad de `bprm->cred` (puede provocar panic en el chequeo EL2 de KDP);
+y espera una pérdida temporal de wireless debugging/inicio de Shizuku si el
+sistema rechaza escrituras directas de settings desde shell. El camino
+Toggle OFF + reinicio de la app está verificado para omitir la cadena
+(Enforcing, sin módulo, sin log), así que el experimento se puede dejar en
+un estado no-root entre pruebas.
 
-## 11. Future work
+## 11. Trabajo futuro
 
-- **SELinux domain**: a proper `u:r:ksu:s0` or equivalent policy/domain is
-  required for a root shell that still works under Enforcing and can
-  execute system binaries. A minimal KDP module is a credential primitive,
-  not a complete security-domain solution.
-- **Persistent su/manager**: port a minimal KernelSU-compatible manager or
-  daemon to 5.4 KDP once a working domain exists; keep the module small and
-  avoid live text patching.
-- **Portable module build**: automate the Samsung source/CRC/CFI pipeline
-  for other 5.4 builds and explore a symbol-aware loader; the 5.4
-  `Module.symvers` reconstruction from `kernel.elf` is a reusable technique.
-- **Reliability**: reduce the boot-time boot window and reclaim variance
-  with a safer allocator grooming strategy and deterministic evdev
-  readiness detection; investigate pre-opening the required fds and
-  minimizing the `auto_root_cmd.sh` retries.
-- **Uninstall validation**: execute and document the full destructive
-  uninstall on a disposable device; verify the final-state checklist in
+- **Dominio SELinux**: hace falta un dominio propio `u:r:ksu:s0` o
+  política/dominio equivalente para una shell root que siga funcionando en
+  Enforcing y pueda ejecutar binarios del sistema. Un módulo KDP mínimo es
+  una primitiva de credenciales, no una solución completa de dominio de
+  seguridad.
+- **`su`/manager persistente**: portar un manager o daemon mínimo
+  compatible con KernelSU a KDP 5.4 una vez que exista un dominio
+  funcional; mantener el módulo pequeño y evitar live text patching.
+- **Build portable del módulo**: automatizar el pipeline de
+  source/CRC/CFI de Samsung para otros builds 5.4 y explorar un loader
+  symbol-aware; la reconstrucción de `Module.symvers` 5.4 desde
+  `kernel.elf` es una técnica reutilizable.
+- **Fiabilidad**: reducir la ventana de boot y la varianza del reclaim con
+  mejor grooming del allocator y detección determinista de evdev;
+  pre-abrir fds y minimizar reintentos de `auto_root_cmd.sh`.
+- **Validación del desinstalador**: ejecutar la desinstalación destructiva
+  completa en un dispositivo desechable y verificar la checklist de
   `analysis/sesion12_pulido_auto_root.md`.
-- **Disclosure**: notify Samsung's security team of the KDP/KFD module-load
-  behavior if vendor hardening is desired; the underlying memory-safety
-  bugs are already public and fixed upstream.
+- **Divulgación**: notificar a seguridad de Samsung el abuso de KDP/KFD
+  si se desea hardening de vendor; los bugs de memoria ya son públicos y
+  están corregidos upstream.
 
-## 12. References
+## 12. Referencias
 
 1. NVD — CVE-2026-98499: <https://nvd.nist.gov/vuln/detail/CVE-2026-98499>
 2. NVD — CVE-2026-99491: <https://nvd.nist.gov/vuln/detail/CVE-2026-99491>
-3. Upstream CVE-2026-98499 PoC and analysis:
+3. PoC y análisis upstream de CVE-2026-98499:
    <https://github.com/woshigenm/CVE-2026-98499>
-4. Upstream CVE-2026-99491 PoC, EXP and analysis:
+4. PoC, EXP y análisis upstream de CVE-2026-99491:
    <https://github.com/woshigenm/CVE-2026-99491>
-5. Linux stable fix for CVE-2026-98499:
+5. Fix de Linux stable para CVE-2026-98499:
    <https://git.kernel.org/stable/c/9aa237cf66495b2426ddde8532e9b08a0ed83aaa>
-6. Linux stable fix for CVE-2026-99491:
+6. Fix de Linux stable para CVE-2026-99491:
    <https://git.kernel.org/stable/c/ef32877368a7013c060ef6bd03a30b6da2fe0c41>
 7. KernelSU: <https://github.com/tiann/KernelSU>
 8. Root-My-Galaxy-Payloads:
