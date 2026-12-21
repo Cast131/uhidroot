@@ -13,7 +13,12 @@
 - `session15/` — daemon `su` integrado en `poc_capmod` (`--su-daemon`),
   cliente `su`, `su_setup.sh`, `auto_root_cmd.sh`, build y notas de diseño
   (protocolo, socket, permisos y bind mounts con labels preservados).
+- `pc-root-tool/` — `root.py` (Python 3.8+, solo stdlib) para automatizar la
+  cadena completa por ADB, payloads consolidados/sanitizados en `payloads/`
+  y README de uso, doctor, cleanup y limitaciones.
 
-Este repositorio no incluye binarios precompilados, `.ko`, APK, keystore,
-firmware, `boot.img` ni `kernel.elf`. Consulta `../README.md`,
-`../docs/writeup.md` y `../THIRD_PARTY_NOTICES.md`.
+Este repositorio no incluye firmware, `boot.img`, `kernel.elf`, APK ni
+keystore. La única excepción de binarios son los payloads precompilados y
+sanitizados de `pc-root-tool/payloads/` (ELF y `.ko` sin `debug_info`) que
+usa el script de PC; el resto de `src/` es código fuente. Consulta
+`../README.md`, `../docs/writeup.md` y `../THIRD_PARTY_NOTICES.md`.

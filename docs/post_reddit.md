@@ -17,11 +17,17 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
 - **Root Checker Basic confirma root**: un daemon `su` mínimo en memoria y
   bind mounts con labels SELinux preservados exponen `/system/bin/su`;
   **Root Checker Basic (joeykrim) y Basic Root Checker (iboalali) dan PASS**.
+- **Ahora se ejecuta desde PC con un comando**:
+  `python3 src/pc-root-tool/root.py --serial <id> --verbose` automatiza
+  leak/write, KDP + daemon `su`, bind mounts, verificación `su -c id` y
+  Root Checker; probado en dispositivo limpio con `ROOT OK` y ambos
+  checkers PASS.
 - Límites importantes: SELinux debe quedar en Permissive, el proceso root
   tiene `u:r:kernel:s0` (Enforcing bloquea exec y rutas de datos), y el
   daemon `su` es efímero, sin allowlist y con `su` interactivo sin estado.
   Es un root en memoria con auto-restauración, no un root persistente
-  clásico ni un gestor Magisk/KernelSU.
+  clásico ni un gestor Magisk/KernelSU. El script PC requiere un
+  dispositivo limpio, depuración USB y pantalla desbloqueada.
 
 **Qué funciona realmente:**
 
@@ -52,6 +58,11 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   de `/system/bin` con contextos SELinux preservados montada con
   `mount --bind` para exponer `/system/bin/su`. **Root Checker Basic
   (joeykrim) y Basic Root Checker (iboalali) detectan root**.
+- Automatización PC (Sesión 17): `pc-root-tool/root.py` (Python 3.8+, solo
+  stdlib) hace todo el flujo por ADB con preflight de fingerprint/parche/
+  estado limpio, payloads verificados por SHA-256, timeouts, logs,
+  subcomandos `doctor` y `cleanup`, y `--dry-run`. Probado desde reboot
+  limpio (Enforcing, sin módulo/su): pasos 1–7 OK, `ROOT OK`, exit 0.
 
 **Qué NO funciona / limitaciones (léelo antes de preguntar):**
 
@@ -90,7 +101,8 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
 
 El repo tiene el writeup completo (`docs/writeup.md`), notas y logs
 sanitizados, el código de leak/write/capmod/módulo/app BootRoot, `su`
-funcional en `src/session15/`, el `uninstall_all.sh` actualizado y
+funcional en `src/session15/`, el script PC `src/pc-root-tool/root.py` con
+payloads consolidados, el `uninstall_all.sh` actualizado y
 `docs/responsible_disclosure.md`. Ambos CVE ya son públicos con entradas
 en NVD y commits de fix del kernel; no se incluye ningún 0-day no
 divulgado.

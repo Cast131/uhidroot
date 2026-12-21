@@ -17,6 +17,10 @@
 - **Root Checker Basic confirma root**: Root Checker Basic (joeykrim) y
   Basic Root Checker (iboalali) detectan root vía `/system/bin/su` montado
   con bind mount y un daemon mínimo en memoria.
+- **Ejecutable desde PC con un comando**: `root.py` (Python 3.8+, solo
+  stdlib) automatiza toda la cadena por ADB, con preflight, verificación
+  por paso, `doctor`, `--dry-run` y `cleanup`; probado en dispositivo
+  limpio con `ROOT OK` y ambos checkers PASS.
 - El bootloader sigue bloqueado, Knox lee `0x0` y `/system`/particiones no
   se modifican. **Esto no es un root persistente ni un gestor tipo
   Magisk/KernelSU.** SELinux debe quedar en Permissive, la credencial root
@@ -82,6 +86,13 @@ la protección de credenciales KDP en EL2 de Samsung.
    exponer `/system/bin/su` sin tocar `/system`; también monta
    `/data/local/{xbin,bin,sbin}/su`. Root Checker Basic (joeykrim) y Basic
    Root Checker (iboalali) confirman root.
+7. **Automatización PC (Sesión 17)**: `src/pc-root-tool/root.py` ejecuta los
+   pasos anteriores por ADB desde el PC (`python3 root.py --serial <id>
+   --verbose`), con comprobación de fingerprint/parche/estado limpio, push
+   de payloads verificado por SHA-256 (con 2 intentos y espera de
+   reconexión), timeouts (30 s/60 s), log, `doctor`, `--dry-run`, `cleanup`
+   y verificación opcional de Root Checker por UI. Probado desde reboot
+   limpio (Enforcing, sin módulo/su): pasos 1–7 OK, `ROOT OK`, exit 0.
 
 Notas de build: el módulo 5.4 se compiló en macOS con NDK clang 21 contra
 el árbol fuente 5.4.289 de Samsung + delta OIZK2, con vermagic exacto
@@ -106,6 +117,7 @@ funciones KDP que no tienen thunks CFI.
 | `/system` / particiones | Sin modificar |
 | SELinux | Permissive tras la ejecución (necesario para cargar el módulo) |
 | `su` | Funcional en `/system/bin/su` (daemon efímero en memoria, sin allowlist) |
+| Automatización PC | PASS — `src/pc-root-tool/root.py` desde reboot limpio (`ROOT OK`) |
 | Desinstalación | `scripts/uninstall_all.sh` (idempotente; ejecución destructiva completa pendiente de decisión del propietario) |
 
 ### Capturas
@@ -131,7 +143,8 @@ Contenido:
   seleccionados.
 - `src/poc_leak_5.4`, `src/poc_write_5.4`, `src/poc_capmod`,
   `src/mod_kdp_root`, `src/bootroot`, `src/session15` (daemon `su`, cliente,
-  `su_setup.sh`, `auto_root_cmd.sh` y notas de protocolo/permisos).
+  `su_setup.sh`, `auto_root_cmd.sh` y notas de protocolo/permisos) y
+  `src/pc-root-tool` (`root.py`, payloads consolidados y README).
 - `scripts/uninstall_all.sh` y `scripts/sanitize_check.sh`.
 - `docs/responsible_disclosure.md` — estado de CVE, commits de fix y
   evaluación de divulgación.
@@ -176,6 +189,12 @@ keystore, `.ko` ni logs sin sanitizar.
 - **Script de desinstalación** actualizado con la limpieza de Sesión 15
   (daemon, bind mounts, copia sombra, `su`) y validado con `sh -n`, pero no
   probado como ejecución destructiva completa en el build final.
+- **Automatización PC** requiere un dispositivo limpio (Enforcing, sin
+  módulo/daemon/su), depuración USB y pantalla desbloqueada; si ya hay root
+  activo el preflight se detiene salvo `--force`. La verificación por UI de
+  Root Checker es best-effort (versión/idioma/resolución); `cleanup` no
+  desinstala BootRoot/Shizuku y el reboot es necesario para limpiar
+  módulo/credenciales/Permissive.
 
 ### Créditos
 

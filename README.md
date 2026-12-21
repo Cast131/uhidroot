@@ -53,6 +53,8 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
   Expressive.
 - `adb`, y Shizuku-Next (`moe.shizuku.privileged.api`, v14.0.46-next
   probado) para el contexto `shell` en el arranque.
+- Para la automatización desde PC: Python 3.8+ (solo biblioteca estándar)
+  y `adb` en `PATH` o `--adb-path /ruta/a/adb`.
 - Una forma de ejecutar los PoCs como usuario `shell` con acceso a
   `/dev/uhid` y al trigger de tracefs `rss_stat` (los grupos estándar del
   uid 2000 `shell` en este dispositivo tienen ambos).
@@ -112,6 +114,36 @@ y las tablas de offsets. La secuencia resumida es:
   dejó deliberadamente para una decisión explícita del propietario del
   dispositivo; hay una checklist de verificación en
   [docs/analysis/sesion12_pulido_auto_root.md](docs/analysis/sesion12_pulido_auto_root.md).
+
+## Quick root from PC
+
+Automatización completa de la cadena por ADB desde un dispositivo recién
+reiniciado (Enforcing, sin módulos, sin daemon `su` ni bind mounts):
+
+```bash
+python3 src/pc-root-tool/root.py --serial <id> --verbose
+python3 src/pc-root-tool/root.py --serial <id> --dry-run
+python3 src/pc-root-tool/root.py doctor --serial <id>
+python3 src/pc-root-tool/root.py cleanup --serial <id> --dry-run
+```
+
+- Requisitos: Python 3.8+ (solo stdlib), `adb` en `PATH` o `--adb-path`,
+  depuración USB activa y pantalla desbloqueada. Opciones: `--force`,
+  `--skip-verify-checker`, `--cleanup`.
+- El script comprueba fingerprint/parche/estado limpio, empuja los 7
+  payloads a `/data/local/tmp` verificando SHA-256, ejecuta
+  `poc_write_5.4 --enforcing-global`, `poc_capmod --su-daemon` y
+  `su_setup.sh`, verifica `/data/local/tmp/su -c id` y
+  `/system/bin/su -c id` (`uid=0`, Permissive), y si están instaladas lanza
+  Root Checker Basic y Basic Root Checker (veredicto best-effort por UI).
+- Probado en SM-G990U3 limpio (2026-12-21): pasos 1–7 `OK`, ambos checkers
+  `PASS`, salida `ROOT OK`, exit 0 (~31 s desde el arranque). Si BootRoot
+  tiene auto-root en boot activado, desactívalo antes de reiniciar para la
+  prueba limpia; después puede volver a activarse.
+- No modifica `/system` de forma persistente. `cleanup` desmonta los bind
+  mounts y borra los payloads/copia sombra; requiere reboot para limpiar
+  módulo/credenciales/Permissive. Detalles y limitaciones en
+  [src/pc-root-tool/README.md](src/pc-root-tool/README.md).
 
 ## Cómo verificar root
 
@@ -209,11 +241,15 @@ siguiente boot.
 - [docs/images/](docs/images/) — capturas sanitizadas de la UI Material 3
   Expressive de BootRoot.
 - [src/](src/) — fuentes sanitizadas de PoCs/módulo y proyecto Gradle de
-  BootRoot (sin binarios, keystores, APKs, código fuente de Samsung ni
-  firmware).
+  BootRoot. No incluye keystores, APKs, firmware ni código fuente de
+  Samsung; la excepción son los payloads precompilados y sanitizados de
+  `src/pc-root-tool/payloads/` (debug info eliminada) usados por el script
+  de PC.
 - [src/session15/](src/session15/) — daemon `su` integrado en `poc_capmod`
   (`--su-daemon`), cliente `su`, `su_setup.sh`, `auto_root_cmd.sh` y notas
   de protocolo/permisos.
+- [src/pc-root-tool/](src/pc-root-tool/) — `root.py` (Python 3.8+), payloads
+  consolidados y README para ejecutar la cadena completa desde PC por ADB.
 - [scripts/uninstall_all.sh](scripts/uninstall_all.sh) — script de rollback.
 - [scripts/sanitize_check.sh](scripts/sanitize_check.sh) — auditoría de
   PII/secretos usada antes de publicar.
@@ -238,7 +274,7 @@ siguiente boot.
 - **UniRoot-Next**: <https://github.com/MahanYTT/UniRoot-Next>.
 - **dirtyfrag**: <https://github.com/v4bel/dirtyfrag>.
 
-Consulta [docs/writeup.md](docs/writeup.md#13-referencias) para la lista
+Consulta [docs/writeup.md](docs/writeup.md#14-referencias) para la lista
 completa de referencias, incluidos enlaces a NVD y commits de fix del
 kernel.
 

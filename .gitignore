@@ -6,6 +6,7 @@ build/
 *.jar
 !**/gradle/wrapper/gradle-wrapper.jar
 *.ko
+!src/pc-root-tool/payloads/mod_kdp_root.ko
 *.so
 *.o
 *.lto.o

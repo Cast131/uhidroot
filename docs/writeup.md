@@ -68,7 +68,7 @@ Las contribuciones de este write-up son:
 El resultado es intencionalmente acotado: funciona en este build
 específico, deja SELinux en Permissive después de la ejecución y no
 provee un daemon `su` persistente ni un dominio `u:r:ksu:s0` sin
-Permissive. Esas limitaciones están documentadas en la Sección 9 en lugar
+Permissive. Esas limitaciones están documentadas en la Sección 10 en lugar
 de ocultarse.
 
 ## 2. Dispositivo, modelo de amenaza y mitigaciones
@@ -683,9 +683,90 @@ reboot. `scripts/uninstall_all.sh` incluye ahora la limpieza del daemon,
 mounts, copia sombra y `su`, validada con `sh -n` pero no ejecutada de forma
 destructiva.
 
-## 9. Estado final, limitaciones y divulgación responsable
+## 9. Sesión 17 — Automatización PC (PC automation)
 
-### 9.1 Qué funciona
+Hasta Sesión 16 la cadena se ejecutaba manualmente con `adb`, scripts y
+binarios dispersos. Sesión 17 añade `pc-root-tool/root.py` (Python 3.8+,
+solo biblioteca estándar), que automatiza la cadena completa desde un
+dispositivo recién reiniciado (`Enforcing`, sin `mod_kdp_root`, sin daemon
+`su`, sin bind mounts) y verifica cada paso antes de continuar.
+
+### 9.1 Diseño del script
+
+- **Detección y preflight**: `adb devices -l`, `--serial` o autodetección
+  (si hay varios dispositivos, único USB o pide `--serial`). Comprueba
+  `ro.build.fingerprint` (contiene `G990U3UESOIZK2`), parche
+  `2026-11-05` y estado limpio; si no coincide pregunta o falla salvo
+  `--force`.
+- **Payloads consolidados** en `pc-root-tool/payloads/`: `poc_leak_5.4`,
+  `poc_write_5.4`, `poc_capmod --su-daemon`, `mod_kdp_root.ko`, `su`,
+  `su_setup.sh` y `auto_root_cmd.sh`. Los ELF y el `.ko` se limpiaron con
+  `llvm-strip --strip-debug` para eliminar rutas locales de compilación y
+  se verificó que no contienen PII; el `.ko` conserva su vermagic exacto.
+  El push a `/data/local/tmp` valida SHA-256 (fallback a tamaño), tiene
+  máximo 2 intentos y espera reconexión si el dispositivo se desconecta.
+- **Step 3**: `poc_write_5.4 --selinux-only --enforcing-global --spray 4096
+  --spread 300`; el slide KASLR se recalcula en runtime. Verifica `rc=0`,
+  `UAF write dispatched` y `getenforce` = `Permissive`.
+- **Step 4**: `poc_capmod --write-caps --load-kdp-root
+  /data/local/tmp/mod_kdp_root.ko --su-daemon` (timeout 60 s). Verifica
+  `finit_module(...): ret=0`, `after mod: child uid=0`, `su daemon:
+  started`, `mod_kdp_root` en `/proc/modules` y `su_daemon.pid`.
+- **Step 5**: ejecuta como root `/data/local/tmp/su -c "/system/bin/sh
+  /data/local/tmp/su_setup.sh"` mediante el daemon; verifica
+  `su_setup_ok=1`, `bind /system/bin rc=0`, `/system/bin/su` y socket.
+- **Step 6**: `/data/local/tmp/su -c id` y `/system/bin/su -c id` deben
+  contener `uid=0`; `getenforce` debe ser `Permissive`.
+- **Step 7 (opcional)**: si están instaladas, lanza Root Checker Basic
+  (joeykrim) y Basic Root Checker (iboalali) con `uiautomator dump` +
+  `input tap`, pulsa verificar/solicitar acceso y espera el veredicto
+  (`PASS`/`FAIL`/`UNKNOWN`). `--skip-verify-checker` lo omite. Un fallo de
+  automatización de UI se marca `WARN` sin invalidar la verificación
+  principal del paso 6.
+- **Subcomandos**: `doctor` (diagnóstico read-only: `adb devices`, props,
+  `getenforce`, `/data/local/tmp`, módulos, `/system/bin/su`, procesos);
+  `cleanup` (desmonta bind mounts, borra copia sombra/payloads/daemon;
+  requiere reboot para limpiar módulo/credenciales/Permissive). Flags:
+  `--dry-run`, `--verbose`, `--force`, `--adb-path`, `--skip-verify-checker`.
+- **Robustez**: timeout 30 s por defecto y 60 s para `finit_module`/setup;
+  sin reintentos en pasos no idempotentes; al primer fallo guarda log en
+  `pc-root-tool/logs/root_YYYYMMDD_HHMMSS.log`, imprime estado final y sale
+  con código 1. Los logs redactan el serial (`-s <serial>`) y no usan rutas
+  locales. Salida ANSI si TTY, plana si pipe; exit 0 con `ROOT OK`.
+
+### 9.2 Prueba en dispositivo real
+
+Para partir de estado limpio se desactivó temporalmente el toggle de
+BootRoot (`auto_root_enabled=false`), se reinició y se verificó `getenforce`
+= `Enforcing`, ausencia de `mod_kdp_root` y de `/system/bin/su`. La
+ejecución `python3 root.py --serial <serial> --verbose` (serial redactado
+en logs) pasó los pasos 1–7: `write_selinux_rc=0, enforce=Permissive`,
+`finit_module ret=0`, `child uid=0`, `su_setup_ok=1`, `uid=0` por ambas
+rutas de `su`, y `joeykrim=PASS, iboalali=PASS`; salida `ROOT OK`, exit 0,
+~31 s desde el inicio del script. Estado final: Permissive, `mod_kdp_root`
+Live, daemon `su` activo, `/system/bin/su` y bind mounts presentes; el
+toggle de BootRoot se restauró a `true` después del test.
+
+### 9.3 Limitaciones
+
+- Mismas dependencias que la cadena manual (KDP/DEFEX, CVEs sin parchear) y
+  mismo resultado: SELinux Permissive; no funciona en un build parcheado.
+- Requiere dispositivo limpio, depuración USB activada y pantalla
+  desbloqueada. Si ya hay módulo/daemon/mounts activos, avisa y se detiene
+  salvo `--force` (que no limpia el estado).
+- La automatización de Root Checker depende de la versión/idioma/resolución
+  de la app; es best-effort y puede quedar en `WARN`/`SKIP` (el paso 6 ya
+  verificó `uid=0`).
+- `cleanup` no desinstala BootRoot ni Shizuku-Next y, sin `su` disponible,
+  no puede desmontar la copia sombra root-owned; el reboot limpia módulo,
+  daemon, mounts y Permissive.
+- Los payloads incluidos en el repo público son específicos de SM-G990U3
+  `G990U3UESOIZK2` / kernel 5.4.289-qgki (excepción documentada a la regla
+  de no publicar binarios).
+
+## 10. Estado final, limitaciones y divulgación responsable
+
+### 10.1 Qué funciona
 
 En el SM-G990U3 probado:
 
@@ -701,6 +782,9 @@ En el SM-G990U3 probado:
 - Hay un `su` funcional en memoria: `/system/bin/su` (bind mount con labels
   preservados) habla con el daemon en `/data/local/tmp/su.sock`; **Root
   Checker Basic (joeykrim) y Basic Root Checker (iboalali) confirman root**.
+- `src/pc-root-tool/root.py` automatiza la cadena completa por ADB desde un
+  dispositivo limpio, con verificación por paso, `doctor`, `--dry-run`,
+  `cleanup` y Root Checker PASS (probado en SM-G990U3, `ROOT OK`).
 - `BootRoot` + Shizuku-Next re-aplican la cadena automáticamente en el
   arranque (~60–90 s con la copia sombra de `/system/bin`).
 - El bootloader sigue bloqueado, el dispositivo sigue usable entre
@@ -709,7 +793,7 @@ En el SM-G990U3 probado:
 - La app manager tiene toggle on/off, Run now manual, visor de log y un
   script de desinstalación limpio.
 
-### 9.2 Qué no funciona o queda limitado
+### 10.2 Qué no funciona o queda limitado
 
 Esta es la parte honesta, y importa más que la salida de éxito:
 
@@ -775,7 +859,7 @@ Esta es la parte honesta, y importa más que la salida de éxito:
   no se incluyen porque son específicos del host y el árbol de Samsung no
   se redistribuye.
 
-### 9.3 Divulgación responsable
+### 10.3 Divulgación responsable
 
 Ambas vulnerabilidades de kernel son públicas:
 
@@ -794,7 +878,7 @@ escritura. Este repositorio no incluye ningún 0-day de kernel no
 divulgado. Consulta `responsible_disclosure.md` para el registro completo
 de divulgación y enlaces.
 
-## 10. Trabajo relacionado
+## 11. Trabajo relacionado
 
 - **CVE-2026-98499 / CVE-2026-99491, investigación upstream** de
   `woshigenm`: PoCs para 6.12/5.15 y el análisis del OOB read de Wacom y
@@ -818,7 +902,7 @@ de divulgación y enlaces.
 - **DirtyFrag** (`v4bel/dirtyfrag`) y otra investigación LPE reciente se
   consultaron como contexto de diseño de primitivas/allocator.
 
-## 11. Reproducibilidad y verificación
+## 12. Reproducibilidad y verificación
 
 El repositorio público contiene solo fuentes sanitizadas, notas de
 análisis, logs crudos seleccionados y capturas de UI. No contiene
@@ -859,7 +943,7 @@ Toggle OFF + reinicio de la app está verificado para omitir la cadena
 (Enforcing, sin módulo, sin log), así que el experimento se puede dejar en
 un estado no-root entre pruebas.
 
-## 12. Trabajo futuro
+## 13. Trabajo futuro
 
 - **Dominio SELinux**: hace falta un dominio propio `u:r:ksu:s0` o
   política/dominio equivalente para una shell root que siga funcionando en
@@ -888,11 +972,15 @@ un estado no-root entre pruebas.
 - **Validación del desinstalador**: ejecutar la desinstalación destructiva
   completa en un dispositivo desechable y verificar la checklist de
   `analysis/sesion12_pulido_auto_root.md`.
+- **Portabilidad del script PC**: parametrizar payloads/offsets para otros
+  builds y añadir pruebas automáticas de `root.py` (por ejemplo, simular
+  `--force` y estados de error sin dispositivo físico); mantener el
+  conjunto actual específico de G990U3UESOIZK2.
 - **Divulgación**: notificar a seguridad de Samsung el abuso de KDP/KFD
   si se desea hardening de vendor; los bugs de memoria ya son públicos y
   están corregidos upstream.
 
-## 13. Referencias
+## 14. Referencias
 
 1. NVD — CVE-2026-98499: <https://nvd.nist.gov/vuln/detail/CVE-2026-98499>
 2. NVD — CVE-2026-99491: <https://nvd.nist.gov/vuln/detail/CVE-2026-99491>
