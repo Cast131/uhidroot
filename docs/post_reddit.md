@@ -12,12 +12,16 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   + `kdp_assign_pgd` + sync DEFEX para instalar una credencial KDP real con
   `uid=0`.
 - Una app pequeña + Shizuku-Next re-ejecuta la cadena en cada arranque
-  (~50–65 s), con el bootloader todavía bloqueado, Knox en `0x0` y sin
-  cambios en `/system`.
+  (~60–90 s con el `su` funcional), con el bootloader todavía bloqueado,
+  Knox en `0x0` y sin cambios en `/system`.
+- **Root Checker Basic confirma root**: un daemon `su` mínimo en memoria y
+  bind mounts con labels SELinux preservados exponen `/system/bin/su`;
+  **Root Checker Basic (joeykrim) y Basic Root Checker (iboalali) dan PASS**.
 - Límites importantes: SELinux debe quedar en Permissive, el proceso root
-  tiene `u:r:kernel:s0` (Enforcing bloquea exec y rutas de datos) y no hay
-  daemon `su` persistente. Es un root efímero en memoria con
-  auto-restauración, no un root persistente clásico.
+  tiene `u:r:kernel:s0` (Enforcing bloquea exec y rutas de datos), y el
+  daemon `su` es efímero, sin allowlist y con `su` interactivo sin estado.
+  Es un root en memoria con auto-restauración, no un root persistente
+  clásico ni un gestor Magisk/KernelSU.
 
 **Qué funciona realmente:**
 
@@ -42,6 +46,12 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   mediante wireless debugging (el agente FOTA de Samsung no existe en este
   modelo). La UI es Material 3 Expressive con toggle, Run now, View log y
   script de desinstalación.
+- `su` funcional (Sesión 15): daemon `su` integrado en `poc_capmod`
+  (`--su-daemon`, `fork` del hijo root para evitar DEFEX), socket
+  `/data/local/tmp/su.sock`, cliente `/data/local/tmp/su` y una copia sombra
+  de `/system/bin` con contextos SELinux preservados montada con
+  `mount --bind` para exponer `/system/bin/su`. **Root Checker Basic
+  (joeykrim) y Basic Root Checker (iboalali) detectan root**.
 
 **Qué NO funciona / limitaciones (léelo antes de preguntar):**
 
@@ -50,17 +60,21 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   (rc 127) y crear archivos en `/data/local/tmp` devuelve EACCES en
   Enforcing. Revertir `enforce` desde la shell root tampoco funciona. La
   cadena deja SELinux en Permissive.
-- Sin gestor tipo KernelSU ni `su` persistente; el módulo vive solo en
-  memoria y se recarga en cada arranque.
+- Sin gestor tipo KernelSU/Magisk; hay un daemon `su` mínimo en memoria pero
+  **acepta cualquier cliente local** (socket 0666, solo registra uid/pid/comando;
+  sin allowlist), `su` interactivo ejecuta cada línea en un `/system/bin/sh -c` nuevo
+  (sin `cd`/variables persistentes) y la copia sombra de 64 MB añade ~26–33 s
+  al arranque (~60–90 s total). El módulo, daemon y mounts se recrean en cada
+  boot. `/system/xbin/su` y `/sbin/su` no existen en este layout y no se crean.
 - Específico de SM-G990U3 `G990U3UESOIZK2` / kernel 5.4.289-qgki. Los
   offsets, CRCs, IDs CFI, direcciones KDP y vermagic dependen del build.
 - Depende de CVE públicos; una futura actualización de Samsung con los
   fixes de Wacom la rompe. El reclaim de 8 bytes es probabilístico; los
   reintentos ayudan pero un mal reclaim todavía puede provocar panic.
-- El script de desinstalación completo (`scripts/uninstall_all.sh`) está
-  validado sintácticamente y documentado, pero la ejecución destructiva
-  final quedó para una decisión del propietario; no lo trates como
-  probado en batalla.
+- El script de desinstalación completo (`scripts/uninstall_all.sh`) ya
+  incluye la limpieza del daemon `su`, bind mounts, copia sombra y `su`,
+  está validado con `sh -n`, pero la ejecución destructiva final quedó para
+  una decisión del propietario; no lo trates como probado en batalla.
 
 **Capturas:**
 
@@ -75,7 +89,8 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
 **Repo:** `https://github.com/Cast131/uhidroot`
 
 El repo tiene el writeup completo (`docs/writeup.md`), notas y logs
-sanitizados, el código de leak/write/capmod/módulo/app BootRoot y
+sanitizados, el código de leak/write/capmod/módulo/app BootRoot, `su`
+funcional en `src/session15/`, el `uninstall_all.sh` actualizado y
 `docs/responsible_disclosure.md`. Ambos CVE ya son públicos con entradas
 en NVD y commits de fix del kernel; no se incluye ningún 0-day no
 divulgado.

@@ -15,9 +15,10 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
 
 > **TL;DR:** Root efímero en memoria en SM-G990U3 con One UI 8 y bootloader
 > bloqueado, manteniendo Knox en `0x0`; el proceso root se vuelve a
-> establecer automáticamente en cada arranque. **No** es un root
-> persistente clásico y requiere SELinux en Permissive después de la
-> ejecución.
+> establecer automáticamente en cada arranque y **Root Checker Basic
+> (joeykrim) + Basic Root Checker (iboalali) confirman root** mediante un
+> `su` funcional. **No** es un root persistente clásico y requiere SELinux
+> en Permissive después de la ejecución.
 
 ## Estado
 
@@ -28,7 +29,8 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
 | Kernel | `5.4.289-qgki-32192773-abG990U3UESOIZK2` |
 | Build | `G990U3UESOIZK2` |
 | Parche de seguridad | 2026-11-05 |
-| Resultado | Proceso `uid=0` efímero con todas las capabilities de 5.4; re-aplicación automática en boot (~50–65 s) |
+| Resultado | Proceso `uid=0` efímero con todas las capabilities de 5.4, `su` funcional y re-aplicación automática en boot (~60–90 s, incluye ~26–33 s de copia sombra) |
+| Root Checker | PASS — Root Checker Basic (joeykrim) + Basic Root Checker (iboalali) detectan root vía `su` |
 | Bootloader | Bloqueado; no se usó desbloqueo |
 | Knox warranty bit | `0x0` (sin cambios) |
 | SELinux | Enforcing antes de ejecutar; Permissive después de la cadena (necesario para cargar el módulo) |
@@ -46,8 +48,9 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
   y Python 3 para los PoCs de leak/write.
 - El árbol fuente Linux 5.4.289 de Samsung más el delta OIZK2 para compilar
   `mod_kdp_root.ko` (el árbol fuente no se redistribuye aquí).
-- JDK 17, Android SDK platform 36 y build-tools 36.0.0 para el proyecto
-  Gradle de BootRoot (wrapper de Gradle 8.14 incluido).
+- JDK 17, Android SDK platform 36, build-tools 36.0.0 y Gradle 8.14
+  (wrapper incluido) para el proyecto Gradle de BootRoot con UI Material 3
+  Expressive.
 - `adb`, y Shizuku-Next (`moe.shizuku.privileged.api`, v14.0.46-next
   probado) para el contexto `shell` en el arranque.
 - Una forma de ejecutar los PoCs como usuario `shell` con acceso a
@@ -68,22 +71,24 @@ y las tablas de offsets. La secuencia resumida es:
 4. Compila `mod_kdp_root.ko` contra el árbol 5.4.289 correspondiente con
    vermagic exacto, CRCs de MODVERSIONS reconstruidos, wrappers compatibles
    con CFI y modo global de stack protector.
-5. Compila `src/poc_capmod` (`caponly.c`); úsalo para obtener el `bprm->cred`
-   solo con capabilities (incluido `CAP_SYS_MODULE`) y cargar el módulo con
-   las direcciones de runtime; verifica `uid=0` y capabilities completas.
+5. Compila `src/session15` (`poc_capmod` con `--su-daemon`, `su`, `su_setup.sh`);
+   usa `--su-daemon` para obtener el `bprm->cred` solo con capabilities,
+   cargar el módulo y lanzar el daemon `su` en memoria; verifica `uid=0`,
+   capabilities completas y `/system/bin/su -c id`.
 6. Instala Shizuku-Next y configúralo para iniciar en boot mediante
    wireless debugging, con start-on-boot y watchdog activados (el agente
    FOTA de Samsung no existe en este modelo, así que la ruta de inicio con
    system UID no está disponible).
 7. Compila e instala `src/bootroot`, ábrelo una vez y autorízalo para
    Shizuku.
-8. Coloca `auto_root_cmd.sh`, `mod_kdp_root.ko` y los PoCs compilados en
+8. Coloca `auto_root_cmd.sh` (versión Sesión 15), `su_setup.sh`, `su`,
+   `poc_capmod` actualizado, `mod_kdp_root.ko` y los PoCs en
    `/data/local/tmp`; prueba primero la cadena con **Run now** desde un
    estado limpio en Enforcing.
 9. Reinicia con **Auto-root on boot** activado y verifica que `getenforce`
-   es Permissive, que `/proc/modules` contiene `mod_kdp_root` y que
-   `/sdcard/auto_root_log.txt` termina con `uid=0(root)` y
-   `AUTO_ROOT_DONE`.
+   es Permissive, que `/proc/modules` contiene `mod_kdp_root`, que
+   `/sdcard/auto_root_log.txt` termina con `su_ready=1`, `uid=0(root)` y
+   `AUTO_ROOT_DONE`, y que `/system/bin/su -c id` devuelve `uid=0`.
 10. Para eliminar la configuración, revisa y ejecuta
     [scripts/uninstall_all.sh](scripts/uninstall_all.sh) desde una shell
     root o con adb. Detiene la app, desinstala BootRoot y Shizuku-Next,
@@ -99,11 +104,44 @@ y las tablas de offsets. La secuencia resumida es:
   `/sdcard/auto_root_log.txt` no reaparece.
 - **Desinstalación completa:** revisa y ejecuta `scripts/uninstall_all.sh`.
   El script es idempotente e imprime el estado de cada paso; termina con un
-  reinicio. Acepta `--no-reboot`. La desinstalación destructiva completa se
+  reinicio y acepta `--no-reboot`. También intenta detener el daemon `su`,
+  desmontar los bind mounts de Sesión 15 (`/system/bin` y `/data/local/*/su`)
+  y borrar la copia sombra y los archivos `su`; si se ejecuta como `shell`
+  sin root, los pasos que requieren root pueden fallar y el reinicio final
+  limpia daemon, mounts y módulos. La desinstalación destructiva completa se
   dejó deliberadamente para una decisión explícita del propietario del
-  dispositivo en la investigación original; hay una checklist de
-  verificación en
+  dispositivo; hay una checklist de verificación en
   [docs/analysis/sesion12_pulido_auto_root.md](docs/analysis/sesion12_pulido_auto_root.md).
+
+## Cómo verificar root
+
+Con el auto-root activo (espera ~60–90 s desde el arranque; la copia sombra
+de `/system/bin` para `su` añade ~26–33 s), ejecuta desde el host:
+
+```bash
+adb -d shell getenforce
+adb -d shell "grep mod_kdp_root /proc/modules"
+adb -d shell /system/bin/su -c "id; getenforce"
+adb -d shell "tail -20 /data/local/tmp/su.log"
+```
+
+Salida esperada: `Permissive`, `mod_kdp_root ... Live`, `uid=0(root)
+gid=0(root) groups=0(root) context=u:r:kernel:s0` y el daemon `su`
+registrado en `su.log`. `adb shell` normal sigue siendo `uid=2000`; el root
+se obtiene mediante `/system/bin/su` (cliente) → daemon en
+`/data/local/tmp/su.sock`.
+
+Checkers probados:
+
+| App | Paquete | Veredicto |
+|---|---|---|
+| Root Checker Basic (joeykrim) 6.5.12 | `com.joeykrim.rootcheck` | **PASS** — “Congratulations! Root access is properly installed on this device!” |
+| Basic Root Checker (iboalali) | `com.iboalali.basicrootchecker` | **PASS** — “Tu dispositivo tiene acceso root” (la etiqueta “vía Magisk” es una heurística de la app; no hay Magisk instalado) |
+
+Si Root Checker no detecta root, revisa que `/system/bin/su` exista y sea
+ejecutable, que `/data/local/tmp/su.sock` exista y que `su.log` muestre las
+peticiones de la app. El daemon muere al reiniciar y se recrea en el
+siguiente boot.
 
 ## Limitaciones conocidas
 
@@ -117,8 +155,9 @@ y las tablas de offsets. La secuencia resumida es:
   el reinicio lo elimina; BootRoot vuelve a ejecutar la cadena
   automáticamente en cada arranque. El proceso root termina tras la
   verificación.
-- **Ventana de arranque.** La cadena de auto-root suele completarse unos
-  50–65 segundos después del arranque (mediciones: ~52 s, ~54 s, ~63 s).
+- **Ventana de arranque.** La cadena de auto-root + `su` suele completarse
+  unos 60–90 segundos después del arranque (mediciones base: ~52 s, ~54 s,
+  ~63 s, más ~26–33 s de la copia sombra de `/system/bin` para `su`).
   Depende de que Shizuku-Next arranque con wireless debugging y del
   contexto `shell`.
 - **Dependencia de CVE.** CVE-2026-98499 y CVE-2026-99491 son públicos y
@@ -137,6 +176,24 @@ y las tablas de offsets. La secuencia resumida es:
 - **Dispositivo específico.** Probado solo en SM-G990U3 (`G990U3UESOIZK2`).
   Otros modelos/builds requieren re-derivar desde sus propias imágenes de
   kernel.
+- **Daemon `su` sin allowlist.** Acepta cualquier cliente local que pueda
+  conectar a `/data/local/tmp/su.sock` (modo `0666`); solo registra
+  `uid`/`pid`/comando en `/data/local/tmp/su.log`. No hay UI de permisos ni
+  allowlist por paquete; con SELinux Permissive cualquier app local con
+  acceso puede ejecutar comandos root. Añadir allowlist es trabajo futuro.
+- **`su` interactivo sin estado persistente.** Cada línea se ejecuta en un
+  `/system/bin/sh -c` nuevo; `cd` y variables no persisten entre líneas.
+  Basta para Root Checker, pero no es una shell interactiva completa.
+- **Copia sombra y tiempo de boot.** Para exponer `/system/bin/su` sin tocar
+  `/system` se copia `/system/bin` (~64 MB) a
+  `/data/local/tmp/.su_bin_shadow`, se preservan sus contextos SELinux y se
+  hace bind mount sobre `/system/bin`; esto añade ~26–33 s al auto-root.
+  `/system/xbin/su`, `/sbin/su`, `/su/bin/su` y `/magisk/.core/bin/su` no
+  existen en este layout Android 16 y no se crean; `/system/bin/su` es
+  suficiente para los checkers probados.
+- **Permissive obligatorio también para `su`.** No hay `su` funcional en
+  Enforcing con este diseño; el daemon y el módulo viven en memoria, no
+  tienen watchdog y desaparecen al reiniciar.
 
 ## Estructura del repositorio
 
@@ -154,6 +211,9 @@ y las tablas de offsets. La secuencia resumida es:
 - [src/](src/) — fuentes sanitizadas de PoCs/módulo y proyecto Gradle de
   BootRoot (sin binarios, keystores, APKs, código fuente de Samsung ni
   firmware).
+- [src/session15/](src/session15/) — daemon `su` integrado en `poc_capmod`
+  (`--su-daemon`), cliente `su`, `su_setup.sh`, `auto_root_cmd.sh` y notas
+  de protocolo/permisos.
 - [scripts/uninstall_all.sh](scripts/uninstall_all.sh) — script de rollback.
 - [scripts/sanitize_check.sh](scripts/sanitize_check.sh) — auditoría de
   PII/secretos usada antes de publicar.
@@ -178,7 +238,7 @@ y las tablas de offsets. La secuencia resumida es:
 - **UniRoot-Next**: <https://github.com/MahanYTT/UniRoot-Next>.
 - **dirtyfrag**: <https://github.com/v4bel/dirtyfrag>.
 
-Consulta [docs/writeup.md](docs/writeup.md#12-referencias) para la lista
+Consulta [docs/writeup.md](docs/writeup.md#13-referencias) para la lista
 completa de referencias, incluidos enlaces a NVD y commits de fix del
 kernel.
 

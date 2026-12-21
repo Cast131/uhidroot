@@ -20,6 +20,7 @@ PATTERNS=(
   '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
   'storePassword|keyPassword|keyAlias|bootroot\.keystore|keystore\.properties'
   'adbkey|auth_token|pairing[_ -]?(key|secret|token)'
+  'ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+'
   'BEGIN [A-Z ]*PRIVATE KEY'
   '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}'
   '\b[0-9a-fA-F]{64}\b'

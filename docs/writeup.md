@@ -68,7 +68,7 @@ Las contribuciones de este write-up son:
 El resultado es intencionalmente acotado: funciona en este build
 específico, deja SELinux en Permissive después de la ejecución y no
 provee un daemon `su` persistente ni un dominio `u:r:ksu:s0` sin
-Permissive. Esas limitaciones están documentadas en la Sección 8 en lugar
+Permissive. Esas limitaciones están documentadas en la Sección 9 en lugar
 de ocultarse.
 
 ## 2. Dispositivo, modelo de amenaza y mitigaciones
@@ -608,9 +608,84 @@ refrescar la paleta del sistema mediante los ajustes de paleta de color de
 Samsung antes de que la paleta dinámica de la app cambiara de
 azul/lavanda a naranja/dorado.
 
-## 8. Estado final, limitaciones y divulgación responsable
+## 8. Sesión 15 — `su` funcional y Root Checker
 
-### 8.1 Qué funciona
+### 8.1 El problema
+
+Hasta Sesión 14 la cadena producía un proceso `uid=0` efímero que ejecutaba
+un comando de verificación y moría; no había binario `su` ni proceso root
+persistente. Apps como Root Checker Basic buscan un ejecutable `su` en rutas
+conocidas (`/system/bin/su`, `/system/xbin/su`, `/sbin/su`, `/su/bin/su`,
+`/magisk/.core/bin/su`, etc.) y prueban a ejecutarlo (`su -c id` o un `su`
+interactivo). En este dispositivo `/system` y `/` son read-only y
+`/system/xbin`, `/sbin`, `/su` y `/magisk` no existen, así que no se podían
+crear esos archivos de forma persistente.
+
+### 8.2 Daemon en memoria, cliente y mounts
+
+La solución tiene tres piezas:
+
+1. **Daemon `su` integrado en `poc_capmod` (`--su-daemon`)**: tras cargar
+   `mod_kdp_root`, el hijo root hace `fork()` en proceso y el hijo se
+   convierte en daemon (`setsid`, stdio a `/dev/null`, `prctl` nombre
+   `su_daemon`), evitando ejecutar un binario desde `/data/local/tmp` como
+   root (DEFEX lo mata con `Safeplace violation`, código 137). Escucha en
+   AF_UNIX `/data/local/tmp/su.sock` (0666), guarda PID en
+   `/data/local/tmp/su_daemon.pid` y registra `SO_PEERCRED` y comando en
+   `/data/local/tmp/su.log`. Protocolo: petición con longitud big-endian +
+   comando; respuesta con longitudes de stdout y stderr, exit status y ambos
+   flujos separados. Ejecuta `/system/bin/sh -c CMD` por comando.
+2. **Cliente `/data/local/tmp/su`**: soporta `su -c "cmd"` e interactivo
+   línea a línea; escribe stdout/stderr separados y devuelve el exit code.
+   Si una línea interactiva empieza por `exec `, sale tras la respuesta.
+3. **Bind mounts sin tocar `/system`**: `su_setup.sh` copia `/system/bin`
+   (~64 MB) a `/data/local/tmp/.su_bin_shadow`, añade `su`, preserva los
+   contextos SELinux originales de todas las entradas (`chcon -h` agrupado
+   por contexto) y hace `mount --bind` de la copia sobre `/system/bin`, con
+   lo que aparece `/system/bin/su` y el resto de binarios mantiene sus
+   transiciones de dominio (`shell_exec`, `toolbox_exec`, etc.). También
+   monta `/data/local/xbin/su`, `/data/local/bin/su` y
+   `/data/local/sbin/su`. Los mounts se propagan a los namespaces de las
+   apps y desaparecen en cada reboot; se recrean en cada boot. No se crean
+   `/system/xbin/su` ni `/sbin/su` (requeriría overlay sobre `/system` o
+   `/`; overlayfs devolvió `EINVAL` en las pruebas).
+
+### 8.3 Compatibilidad con los checkers
+
+Root Checker Basic (`com.joeykrim.rootcheck` 6.5.12) ejecuta `su` de forma
+interactiva, escribe `exec id\n` en stdin sin cerrar el pipe y lee líneas
+de stdout. Una shell real reemplaza el proceso con `id` y termina; nuestro
+cliente sale tras procesar una línea `exec ...`, evitando “Second attempt:
+No response from this device”.
+
+Basic Root Checker (`com.iboalali.basicrootchecker`, libsu) escribe un
+comando con centinela UUID en stdout y stderr
+(`echo <UUID>; echo <UUID> >&2; echo $__RET`). El daemon devuelve stdout y
+stderr separados y el cliente los escribe en sus descriptores; si se
+fusionan, el hilo de stderr de libsu nunca recibe el UUID y la app se queda
+en “Comprobando root…”.
+
+### 8.4 Resultado y límites
+
+Tras el auto-root de boot (probado 2026-12-21: `auto_root start 16:26:09`
+→ daemon `16:26:34` → setup `16:26:42` → `AUTO_ROOT_DONE`), `getenforce` es
+Permissive, `mod_kdp_root` está cargado, `/system/bin/su -c id` devuelve
+`uid=0(root) ... context=u:r:kernel:s0`, y ambos checkers confirman root:
+Root Checker Basic muestra “Congratulations! Root access is properly
+installed on this device!” y Basic Root Checker “Tu dispositivo tiene acceso
+root” (etiqueta “vía Magisk” por heurística de la app; no hay Magisk).
+
+Limitaciones: el daemon acepta cualquier cliente local (solo registra
+uid/pid/comando; sin allowlist), `su` interactivo no conserva `cd` ni
+variables entre líneas, la copia sombra añade ~26–33 s al auto-root, se
+requiere SELinux Permissive, y el daemon no tiene watchdog ni sobrevive al
+reboot. `scripts/uninstall_all.sh` incluye ahora la limpieza del daemon,
+mounts, copia sombra y `su`, validada con `sh -n` pero no ejecutada de forma
+destructiva.
+
+## 9. Estado final, limitaciones y divulgación responsable
+
+### 9.1 Qué funciona
 
 En el SM-G990U3 probado:
 
@@ -623,15 +698,18 @@ En el SM-G990U3 probado:
   `CAP_SYS_MODULE` manteniendo uid 2000 y sobreviviendo a KDP/EL2.
 - Un módulo externo mínimo que usa `prepare_ro_creds` + `kdp_assign_pgd`
   más el sync DEFEX produce un proceso `uid=0` con capabilities completas.
+- Hay un `su` funcional en memoria: `/system/bin/su` (bind mount con labels
+  preservados) habla con el daemon en `/data/local/tmp/su.sock`; **Root
+  Checker Basic (joeykrim) y Basic Root Checker (iboalali) confirman root**.
 - `BootRoot` + Shizuku-Next re-aplican la cadena automáticamente en el
-  arranque en aproximadamente un minuto.
+  arranque (~60–90 s con la copia sombra de `/system/bin`).
 - El bootloader sigue bloqueado, el dispositivo sigue usable entre
   reinicios y el Knox warranty bit observado permanece en `0x0`;
   `/system` y las particiones no se tocan.
 - La app manager tiene toggle on/off, Run now manual, visor de log y un
   script de desinstalación limpio.
 
-### 8.2 Qué no funciona o queda limitado
+### 9.2 Qué no funciona o queda limitado
 
 Esta es la parte honesta, y importa más que la salida de éxito:
 
@@ -649,10 +727,24 @@ Esta es la parte honesta, y importa más que la salida de éxito:
   `/sys/fs/selinux/enforce` da `EACCES`. Una shell funcional en Enforcing
   necesitaría un dominio SELinux propio como `u:r:ksu:s0` o un cambio de
   política, ninguno implementado aquí.
-- **Sin root persistente ni daemon `su`.** El módulo vive en memoria y el
-  reinicio lo descarga. La app de boot re-aplica la cadena, pero no hay un
-  manager estilo KernelSU, binario `su` ni instalación en `/data/adb`. El
-  proceso termina tras la verificación.
+- **Sin root persistente ni gestor `su` completo.** Hay un daemon `su`
+  mínimo en memoria (Sesión 15) y `/system/bin/su` por bind mount, pero no
+  hay Magisk/KernelSU, allowlist de permisos, `su` con estado persistente
+  ni instalación en `/data/adb`. El módulo, el daemon y los mounts
+  desaparecen al reiniciar y se recrean en cada boot.
+- **Daemon `su` sin allowlist.** Acepta cualquier cliente local que pueda
+  conectar a `/data/local/tmp/su.sock` (0666); solo registra uid/pid/comando
+  en `su.log`. Con SELinux Permissive, cualquier app local con acceso puede
+  ejecutar comandos root. Añadir allowlist por paquete/UID es trabajo futuro.
+- **`su` interactivo sin estado persistente.** Cada línea se ejecuta en un
+  `/system/bin/sh -c` nuevo; `cd` y variables no persisten entre líneas.
+  Basta para Root Checker, no es una shell interactiva completa.
+- **Copia sombra y rutas de `su` ausentes.** Exponer `/system/bin/su` sin
+  tocar `/system` implica copiar `/system/bin` (~64 MB) a
+  `/data/local/tmp/.su_bin_shadow`, preservar labels y hacer bind mount;
+  añade ~26–33 s al auto-root. `/system/xbin/su`, `/sbin/su`, `/su/bin/su`
+  y `/magisk/.core/bin/su` no existen en este layout Android 16 y no se
+  crean; `/system/bin/su` es suficiente para los checkers probados.
 - **Especificidad de dispositivo y build.** Los offsets, vermagic del
   módulo, CRCs, IDs de tipo CFI, direcciones KDP y ubicación de
   `selinux_enforcing` están atados a `SM-G990U3` / `G990U3UESOIZK2` /
@@ -668,18 +760,22 @@ Esta es la parte honesta, y importa más que la salida de éxito:
   verifica cada escritura por residuo y reintenta, pero un reclaim fallido
   todavía puede provocar panic sobre un objeto malo. La carga del arranque
   temprano es el peor momento para esto, por eso el script de boot espera
-  a que baje la load average y reintenta. El trigger de boot todavía
-  asume una ventana de arranque de unos 50–65 segundos.
-- **Prueba del desinstalador.** `scripts/uninstall_all.sh` es idempotente
-  y su sintaxis se comprobó, pero la desinstalación destructiva completa
-  no se ejecutó durante la sesión de pulido; se provee como script
-  documentado para un dispositivo que el propietario acepte resetear.
+  a que baje la load average y reintenta. El trigger de boot asume una
+  ventana de arranque de unos 60–90 segundos, incluyendo ~26–33 s de la
+  copia sombra de `/system/bin` necesaria para `su`.
+- **Prueba del desinstalador.** `scripts/uninstall_all.sh` es idempotente,
+  incluye ahora la limpieza de Sesión 15 (kill del daemon `su`, `umount` de
+  bind mounts, borrado de copia sombra y `su`) y su sintaxis se comprobó con
+  `sh -n`; la desinstalación destructiva completa no se ejecutó. Se provee
+  como script documentado para un dispositivo que el propietario acepte
+  resetear. Si se ejecuta como `shell` sin root, los pasos que requieren
+  root pueden fallar y el reinicio final limpia daemon/mounts/módulos.
 - **Entorno de build del módulo.** Se compiló en macOS con shims de host;
   un host Linux con el mismo source y toolchain es más simple. Los shims
   no se incluyen porque son específicos del host y el árbol de Samsung no
   se redistribuye.
 
-### 8.3 Divulgación responsable
+### 9.3 Divulgación responsable
 
 Ambas vulnerabilidades de kernel son públicas:
 
@@ -698,7 +794,7 @@ escritura. Este repositorio no incluye ningún 0-day de kernel no
 divulgado. Consulta `responsible_disclosure.md` para el registro completo
 de divulgación y enlaces.
 
-## 9. Trabajo relacionado
+## 10. Trabajo relacionado
 
 - **CVE-2026-98499 / CVE-2026-99491, investigación upstream** de
   `woshigenm`: PoCs para 6.12/5.15 y el análisis del OOB read de Wacom y
@@ -722,7 +818,7 @@ de divulgación y enlaces.
 - **DirtyFrag** (`v4bel/dirtyfrag`) y otra investigación LPE reciente se
   consultaron como contexto de diseño de primitivas/allocator.
 
-## 10. Reproducibilidad y verificación
+## 11. Reproducibilidad y verificación
 
 El repositorio público contiene solo fuentes sanitizadas, notas de
 análisis, logs crudos seleccionados y capturas de UI. No contiene
@@ -763,15 +859,24 @@ Toggle OFF + reinicio de la app está verificado para omitir la cadena
 (Enforcing, sin módulo, sin log), así que el experimento se puede dejar en
 un estado no-root entre pruebas.
 
-## 11. Trabajo futuro
+## 12. Trabajo futuro
 
 - **Dominio SELinux**: hace falta un dominio propio `u:r:ksu:s0` o
   política/dominio equivalente para una shell root que siga funcionando en
   Enforcing y pueda ejecutar binarios del sistema. Un módulo KDP mínimo es
   una primitiva de credenciales, no una solución completa de dominio de
   seguridad.
-- **`su`/manager persistente**: portar un manager o daemon mínimo
-  compatible con KernelSU a KDP 5.4 una vez que exista un dominio
+- **Allowlist en el daemon `su`**: validar paquete/UID del cliente
+  (`SO_PEERCRED` + `/data/system/packages.list`) y ofrecer una UI mínima de
+  concesión de permisos, en lugar de aceptar cualquier cliente local.
+- **`su` interactivo con estado persistente**: mantener una sesión de shell
+  por conexión (cwd, variables, entorno) en vez de un `/system/bin/sh -c`
+  por línea; y añadir un watchdog que relance el daemon si muere.
+- **Optimizar la copia sombra**: evitar copiar ~64 MB de `/system/bin` en
+  cada boot (por ejemplo, bind mounts por entrada desde un helper nativo o
+  un overlay válido) para reducir los ~26–33 s añadidos al arranque.
+- **Gestor persistente / KernelSU 5.4**: portar un manager o daemon
+  compatible con KernelSU a KDP 5.4 una vez que exista un dominio SELinux
   funcional; mantener el módulo pequeño y evitar live text patching.
 - **Build portable del módulo**: automatizar el pipeline de
   source/CRC/CFI de Samsung para otros builds 5.4 y explorar un loader
@@ -787,7 +892,7 @@ un estado no-root entre pruebas.
   si se desea hardening de vendor; los bugs de memoria ya son públicos y
   están corregidos upstream.
 
-## 12. Referencias
+## 13. Referencias
 
 1. NVD — CVE-2026-98499: <https://nvd.nist.gov/vuln/detail/CVE-2026-98499>
 2. NVD — CVE-2026-99491: <https://nvd.nist.gov/vuln/detail/CVE-2026-99491>

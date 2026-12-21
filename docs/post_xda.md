@@ -13,13 +13,16 @@
   todas las capabilities.
 - Automatización en boot: Shizuku-Next arranca mediante wireless debugging
   y una app pequeña `BootRoot` dispara la cadena desde `BOOT_COMPLETED`,
-  produciendo un root fresco en memoria unos 50–65 segundos después del
-  arranque.
+  produciendo un root fresco en memoria y un `su` funcional (~60–90 s).
+- **Root Checker Basic confirma root**: Root Checker Basic (joeykrim) y
+  Basic Root Checker (iboalali) detectan root vía `/system/bin/su` montado
+  con bind mount y un daemon mínimo en memoria.
 - El bootloader sigue bloqueado, Knox lee `0x0` y `/system`/particiones no
-  se modifican. **Esto no es un root persistente ni un gestor `su`.**
-  SELinux debe quedar en Permissive y la credencial root tiene el dominio
-  `u:r:kernel:s0`, así que Enforcing bloquea la ejecución de binarios del
-  sistema y el acceso a `/data/local/tmp`. Lee las limitaciones antes de
+  se modifican. **Esto no es un root persistente ni un gestor tipo
+  Magisk/KernelSU.** SELinux debe quedar en Permissive, la credencial root
+  tiene dominio `u:r:kernel:s0` (Enforcing bloquea binarios del sistema y
+  `/data/local/tmp`), y el daemon `su` es efímero, sin allowlist y con `su`
+  interactivo sin estado persistente. Lee las limitaciones antes de
   emocionarte.
 
 ### Antecedentes
@@ -70,6 +73,15 @@ la protección de credenciales KDP en EL2 de Samsung.
    binder de Shizuku y ejecuta `/data/local/tmp/auto_root_cmd.sh` vía
    `Shizuku.newProcess`. El script espera a que se estabilice la carga del
    boot, cambia SELinux con reintentos y carga el módulo.
+6. **`su` funcional (Sesión 15)**: el hijo root de `poc_capmod` hace `fork`
+   de un daemon mínimo (`--su-daemon`; evita DEFEX), escucha en
+   `/data/local/tmp/su.sock` y ejecuta comandos; el cliente
+   `/data/local/tmp/su` devuelve stdout/stderr separados y sale tras `exec`.
+   `su_setup.sh` copia `/system/bin` a `/data/local/tmp/.su_bin_shadow`,
+   preserva los contextos SELinux y hace bind mount sobre `/system/bin` para
+   exponer `/system/bin/su` sin tocar `/system`; también monta
+   `/data/local/{xbin,bin,sbin}/su`. Root Checker Basic (joeykrim) y Basic
+   Root Checker (iboalali) confirman root.
 
 Notas de build: el módulo 5.4 se compiló en macOS con NDK clang 21 contra
 el árbol fuente 5.4.289 de Samsung + delta OIZK2, con vermagic exacto
@@ -86,13 +98,14 @@ funciones KDP que no tienen thunks CFI.
 | Dispositivo | SM-G990U3 (Galaxy S21 FE 5G, `r9q`) |
 | SO / kernel | Android 16 / One UI 8; 5.4.289-qgki-32192773-abG990U3UESOIZK2 |
 | Build / parche | `G990U3UESOIZK2`, parche reportado 2026-11-05 |
-| Root | Proceso efímero `uid=0`, capabilities completas de 5.4 |
-| Auto-root | Sí — ~52–63 s después del arranque en ejecuciones medidas |
+| Root | Proceso efímero `uid=0`, capabilities completas de 5.4, `su` funcional |
+| Root Checker | PASS — Root Checker Basic (joeykrim) + Basic Root Checker (iboalali) |
+| Auto-root | Sí — ~60–90 s después del arranque (incluye ~26–33 s de copia sombra) |
 | Bootloader | Bloqueado |
 | Knox warranty bit | `0x0` (sin cambios) |
 | `/system` / particiones | Sin modificar |
 | SELinux | Permissive tras la ejecución (necesario para cargar el módulo) |
-| `su` persistente | No |
+| `su` | Funcional en `/system/bin/su` (daemon efímero en memoria, sin allowlist) |
 | Desinstalación | `scripts/uninstall_all.sh` (idempotente; ejecución destructiva completa pendiente de decisión del propietario) |
 
 ### Capturas
@@ -117,7 +130,8 @@ Contenido:
 - `docs/analysis/` — notas sanitizadas y logs crudos sanitizados
   seleccionados.
 - `src/poc_leak_5.4`, `src/poc_write_5.4`, `src/poc_capmod`,
-  `src/mod_kdp_root`, `src/bootroot`.
+  `src/mod_kdp_root`, `src/bootroot`, `src/session15` (daemon `su`, cliente,
+  `su_setup.sh`, `auto_root_cmd.sh` y notas de protocolo/permisos).
 - `scripts/uninstall_all.sh` y `scripts/sanitize_check.sh`.
 - `docs/responsible_disclosure.md` — estado de CVE, commits de fix y
   evaluación de divulgación.
@@ -143,9 +157,24 @@ keystore, `.ko` ni logs sin sanitizar.
 - **Probabilidad.** El reclaim de 99491 puede fallar; un mal reclaim puede
   provocar panic. Los reintentos en boot y los timeouts evdev de 9 segundos
   reducen la tasa de fallo.
-- **Sin persistencia.** Los módulos de kernel viven en memoria y
-  desaparecen al reiniciar; la app de boot re-ejecuta la cadena.
-- **Script de desinstalación** validado sintácticamente y revisado, pero no
+- **Daemon `su` sin allowlist.** Acepta cualquier cliente local que conecte
+  a `/data/local/tmp/su.sock` (0666); solo registra uid/pid/comando en
+  `su.log`. No hay UI de permisos ni allowlist por paquete; con Permissive
+  cualquier app local con acceso puede ejecutar comandos root.
+- **`su` interactivo sin estado persistente.** Cada línea se ejecuta en un
+  `/system/bin/sh -c` nuevo; `cd` y variables no persisten. Basta para Root
+  Checker, no es una shell interactiva completa.
+- **Copia sombra y tiempo de boot.** Exponer `/system/bin/su` sin tocar
+  `/system` implica copiar `/system/bin` (~64 MB) a
+  `/data/local/tmp/.su_bin_shadow`, preservar labels y hacer bind mount;
+  añade ~26–33 s (~60–90 s total desde boot). `/system/xbin/su`, `/sbin/su`,
+  `/su/bin/su` y `/magisk/.core/bin/su` no existen en este layout Android 16
+  y no se crean.
+- **Sin persistencia.** Los módulos de kernel, el daemon `su` y los bind
+  mounts viven en memoria y desaparecen al reiniciar; la app de boot
+  re-ejecuta la cadena y `su_setup.sh`.
+- **Script de desinstalación** actualizado con la limpieza de Sesión 15
+  (daemon, bind mounts, copia sombra, `su`) y validado con `sh -n`, pero no
   probado como ejecución destructiva completa en el build final.
 
 ### Créditos

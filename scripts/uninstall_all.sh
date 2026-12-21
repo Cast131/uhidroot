@@ -34,6 +34,43 @@ fi
 echo "remaining shizuku/bootroot packages:"
 pm list packages 2>/dev/null | grep -iE 'shizuku|bootroot' || echo "  (none)"
 
+echo "--- s15-a) detener daemon su ---"
+if [ -f /data/local/tmp/su_daemon.pid ]; then
+  SU_DAEMON_PID="$(cat /data/local/tmp/su_daemon.pid 2>/dev/null)"
+  if [ -n "$SU_DAEMON_PID" ]; then
+    kill "$SU_DAEMON_PID" 2>/dev/null || true
+  fi
+  echo "kill su_daemon pid=${SU_DAEMON_PID:-none} attempted"
+else
+  echo "su_daemon.pid absent (skip)"
+fi
+# también pkill su_daemon por si el PID está stale
+pkill -f su_daemon 2>/dev/null || true
+
+echo "--- s15-b) desmontar bind mounts (orden inverso al montaje) ---"
+umount /data/local/sbin/su 2>/dev/null || true
+umount /data/local/bin/su 2>/dev/null || true
+umount /data/local/xbin/su 2>/dev/null || true
+umount /system/bin 2>/dev/null || umount -l /system/bin 2>/dev/null || true
+# verificar que /system/bin vuelve a ser el original
+ls /system/bin 2>/dev/null | head
+
+echo "--- s15-c) borrar copia sombra y archivos de trabajo ---"
+rm -rf /data/local/tmp/.su_bin_shadow 2>/dev/null || true
+rm -f /data/local/tmp/su /data/local/tmp/su_daemon 2>/dev/null || true
+rm -f /data/local/tmp/su_setup.sh /data/local/tmp/su.log 2>/dev/null || true
+rm -f /data/local/tmp/su.sock /data/local/tmp/su_daemon.pid 2>/dev/null || true
+rm -f /data/local/tmp/su_setup.sh.bak 2>/dev/null || true
+rm -f /data/local/xbin/su /data/local/bin/su /data/local/sbin/su 2>/dev/null || true
+rmdir /data/local/xbin /data/local/bin /data/local/sbin 2>/dev/null || true
+
+echo "=== POST-UNINSTALL CHECK ==="
+echo "su in PATH: $(which su 2>/dev/null || echo 'none')"
+echo "bind mounts: $(mount | grep -E 'su_bin_shadow|/system/bin ' | wc -l)"
+echo "daemon pid: $(cat /data/local/tmp/su_daemon.pid 2>/dev/null || echo 'none')"
+echo "sock: $(ls /data/local/tmp/su.sock 2>/dev/null || echo 'none')"
+echo "shadow: $(ls -d /data/local/tmp/.su_bin_shadow 2>/dev/null || echo 'none')"
+
 echo "--- d) borrar archivos de trabajo ---"
 rm -rf /data/local/tmp/auto_root* /data/local/tmp/poc_* /data/local/tmp/mod_*.ko 2>/dev/null
 rm -f /data/local/tmp/run_as /data/local/tmp/setup_termux.sh /data/local/tmp/root_setup_test.sh \

@@ -14,3 +14,5 @@ Permissive) para cargar `mod_kdp_root.ko` con las direcciones de runtime y,
 opcionalmente, ejecutar un comando de shell root. Requiere `/dev/uhid`,
 acceso al trigger tracefs `rss_stat` (grupo `readtracefs` de shell) y los
 offsets 5.4 correspondientes.
+
+Para la versión con daemon `su` integrado (`--su-daemon`, Sesión 15), ver [../session15/](../session15/).

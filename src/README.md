@@ -10,6 +10,9 @@
   (GPL-2.0-only).
 - `bootroot/` — proyecto Gradle de la app Android BootRoot (UI Material 3
   Expressive; sin keystore, APK ni ruta local del SDK).
+- `session15/` — daemon `su` integrado en `poc_capmod` (`--su-daemon`),
+  cliente `su`, `su_setup.sh`, `auto_root_cmd.sh`, build y notas de diseño
+  (protocolo, socket, permisos y bind mounts con labels preservados).
 
 Este repositorio no incluye binarios precompilados, `.ko`, APK, keystore,
 firmware, `boot.img` ni `kernel.elf`. Consulta `../README.md`,
