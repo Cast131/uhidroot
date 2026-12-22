@@ -31,6 +31,7 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
 | Parche de seguridad | 2026-11-05 |
 | Resultado | Proceso `uid=0` efímero con todas las capabilities de 5.4, `su` funcional y re-aplicación automática en boot (~60–90 s, incluye ~26–33 s de copia sombra) |
 | Root Checker | PASS — Root Checker Basic (joeykrim) + Basic Root Checker (iboalali) detectan root vía `su` |
+| GUI de escritorio | `src/pc-root-tool/gui/` (CustomTkinter + PyInstaller); bundle macOS 52 MB, ad-hoc; probada con dispositivo real |
 | Bootloader | Bloqueado; no se usó desbloqueo |
 | Knox warranty bit | `0x0` (sin cambios) |
 | SELinux | Enforcing antes de ejecutar; Permissive después de la cadena (necesario para cargar el módulo) |
@@ -55,6 +56,10 @@ CVE-2026-99491, Shizuku-Next, KDP, auto-root, root en memoria.
   probado) para el contexto `shell` en el arranque.
 - Para la automatización desde PC: Python 3.8+ (solo biblioteca estándar)
   y `adb` en `PATH` o `--adb-path /ruta/a/adb`.
+- Para la GUI de escritorio: Python 3.12+ con Tk 8.6/9.0 en macOS (el
+  Python 3.9/Tk 8.5 del sistema no renderiza CustomTkinter en macOS 26),
+  `customtkinter>=5.2.0`, `pillow` y `pyinstaller` (solo para el bundle);
+  `adb` del sistema, el `adb-macos` incluido en el bundle o **Browse adb**.
 - Una forma de ejecutar los PoCs como usuario `shell` con acceso a
   `/dev/uhid` y al trigger de tracefs `rss_stat` (los grupos estándar del
   uid 2000 `shell` en este dispositivo tienen ambos).
@@ -144,6 +149,40 @@ python3 src/pc-root-tool/root.py cleanup --serial <id> --dry-run
   mounts y borra los payloads/copia sombra; requiere reboot para limpiar
   módulo/credenciales/Permissive. Detalles y limitaciones en
   [src/pc-root-tool/README.md](src/pc-root-tool/README.md).
+
+## GUI de escritorio
+
+`src/pc-root-tool/gui/` añade una UI oscura con CustomTkinter + PyInstaller
+para macOS/Linux/Windows (probada en macOS 26 x86_64 con Python 3.12 / Tk 9):
+StatusCard (estado, serial redactado, fingerprint, parche y SELinux),
+selector de `adb` (Auto / Sistema / Del bundle / Manual + Browse), botones
+**Doctor**, **Cleanup**, **Uninstall everything** (doble confirmación) y
+**▶ EJECUTAR ROOT** con diálogo de confirmación, barra de 7 pasos, log con
+colores + Copy/Save, y **About** con limitaciones, disclaimer y créditos. La
+UI no reescribe `root.py`: lo ejecuta como subproceso (cola + `after(50)` y
+cierre limpio del proceso hijo; en el bundle usa `--root-cli`).
+
+```bash
+cd src/pc-root-tool/gui
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python3 main.py            # desarrollo
+python3 build.py --clean   # dist/uhidroot.app (macOS, ~52 MB, no se commitea)
+```
+
+- Probada en SM-G990U3 limpio: estado limpio, Doctor, pasos 1–7 OK, ambos
+  Root Checker PASS, `ROOT OK` y 100 %, Cleanup verificado, About y cierre
+  durante una operación sin procesos huérfanos.
+- El bundle macOS incluye `root.py`, `payloads/` y `adb-macos` (universal,
+  Apache-2.0); la build local queda firmada ad-hoc y se abre con doble clic;
+  para distribuir usa Developer ID + notarización o GitHub Releases.
+- Limitaciones, build y capturas:
+  [src/pc-root-tool/gui/README.md](src/pc-root-tool/gui/README.md).
+  Nota: **Cleanup borra los payloads de `/data/local/tmp`**; tras Cleanup +
+  reboot el auto-root de BootRoot no tendrá scripts hasta volver a ejecutar
+  `root.py` o la GUI (que los empuja de nuevo).
+
+![GUI uhidroot](src/pc-root-tool/gui/assets/screenshots/idle.png)
 
 ## Cómo verificar root
 
@@ -250,6 +289,9 @@ siguiente boot.
   de protocolo/permisos.
 - [src/pc-root-tool/](src/pc-root-tool/) — `root.py` (Python 3.8+), payloads
   consolidados y README para ejecutar la cadena completa desde PC por ADB.
+- [src/pc-root-tool/gui/](src/pc-root-tool/gui/) — UI de escritorio
+  (CustomTkinter + PyInstaller), fuentes, assets, capturas y README; el
+  bundle `.app` no se commitea.
 - [scripts/uninstall_all.sh](scripts/uninstall_all.sh) — script de rollback.
 - [scripts/sanitize_check.sh](scripts/sanitize_check.sh) — auditoría de
   PII/secretos usada antes de publicar.
@@ -274,7 +316,7 @@ siguiente boot.
 - **UniRoot-Next**: <https://github.com/MahanYTT/UniRoot-Next>.
 - **dirtyfrag**: <https://github.com/v4bel/dirtyfrag>.
 
-Consulta [docs/writeup.md](docs/writeup.md#14-referencias) para la lista
+Consulta [docs/writeup.md](docs/writeup.md#15-referencias) para la lista
 completa de referencias, incluidos enlaces a NVD y commits de fix del
 kernel.
 

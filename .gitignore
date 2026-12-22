@@ -1,6 +1,12 @@
 # Build outputs and binaries
 build/
 .gradle/
+gui/build/
+gui/dist/
+**/gui/build/
+**/gui/dist/
+*.spec
+.venv/
 *.apk
 *.apk.idsig
 *.jar

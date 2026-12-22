@@ -22,6 +22,11 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   leak/write, KDP + daemon `su`, bind mounts, verificación `su -c id` y
   Root Checker; probado en dispositivo limpio con `ROOT OK` y ambos
   checkers PASS.
+- **También hay GUI de escritorio**: `src/pc-root-tool/gui/` (CustomTkinter
+  + PyInstaller) muestra estado del dispositivo, ADB auto/sistema/del
+  bundle, Doctor, Cleanup, Uninstall con doble confirmación, barra de 7
+  pasos, log con Copy/Save y About; bundle macOS de 52 MB probado con doble
+  clic (firma ad-hoc, no se commitea).
 - Límites importantes: SELinux debe quedar en Permissive, el proceso root
   tiene `u:r:kernel:s0` (Enforcing bloquea exec y rutas de datos), y el
   daemon `su` es efímero, sin allowlist y con `su` interactivo sin estado.
@@ -63,6 +68,13 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   estado limpio, payloads verificados por SHA-256, timeouts, logs,
   subcomandos `doctor` y `cleanup`, y `--dry-run`. Probado desde reboot
   limpio (Enforcing, sin módulo/su): pasos 1–7 OK, `ROOT OK`, exit 0.
+- GUI de escritorio (Sesión 18): CustomTkinter + PyInstaller; la UI no
+  reescribe `root.py`, lo ejecuta como subproceso (en el bundle con
+  `--root-cli`/`runpy`), consume eventos por cola y cierra el grupo de
+  procesos si se cierra la app. Probada en SM-G990U3 limpio: idle, Doctor,
+  pasos 1–7 con ambos checkers PASS, Cleanup verificado, About y cierre
+  durante operación sin huérfanos; bundle macOS x86_64 de 52 MB con
+  `adb-macos` incluido, probado con doble clic.
 
 **Qué NO funciona / limitaciones (léelo antes de preguntar):**
 
@@ -86,6 +98,12 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
   incluye la limpieza del daemon `su`, bind mounts, copia sombra y `su`,
   está validado con `sh -n`, pero la ejecución destructiva final quedó para
   una decisión del propietario; no lo trates como probado en batalla.
+- GUI: en macOS necesita Python 3.12+/Tk 8.6+ para desarrollo (el Tk 8.5
+  del sistema no renderiza CustomTkinter); el bundle probado es macOS
+  x86_64 con firma ad-hoc (sin notarizar). **Cleanup borra los payloads de
+  `/data/local/tmp`**: tras Cleanup + reboot el auto-root de BootRoot no
+  correrá hasta volver a ejecutar `root.py`/la GUI. “Uninstall everything”
+  tiene doble confirmación pero no se probó destructivamente.
 
 **Capturas:**
 
@@ -96,13 +114,17 @@ Android 16 y bootloader bloqueado: 2 CVE + bypass de KDP
 - Diálogo de log con uid=0 / AUTO_ROOT_DONE: `images/s13_ui_log_dialog.png`
 - UI final tras cambiar la paleta de color de Samsung (naranja/dorado):
   `images/s13_ui_final_palette.png`
+- GUI de escritorio (Sesión 18): idle/running/success/error/about en
+  `src/pc-root-tool/gui/assets/screenshots/` (`idle.png`, `running.png`,
+  `success.png`, `error.png`, `about.png`).
 
 **Repo:** `https://github.com/Cast131/uhidroot`
 
 El repo tiene el writeup completo (`docs/writeup.md`), notas y logs
 sanitizados, el código de leak/write/capmod/módulo/app BootRoot, `su`
 funcional en `src/session15/`, el script PC `src/pc-root-tool/root.py` con
-payloads consolidados, el `uninstall_all.sh` actualizado y
+payloads consolidados, la GUI de escritorio en `src/pc-root-tool/gui/` (sin
+el bundle `.app`), el `uninstall_all.sh` actualizado y
 `docs/responsible_disclosure.md`. Ambos CVE ya son públicos con entradas
 en NVD y commits de fix del kernel; no se incluye ningún 0-day no
 divulgado.

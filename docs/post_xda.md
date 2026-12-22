@@ -21,6 +21,11 @@
   stdlib) automatiza toda la cadena por ADB, con preflight, verificación
   por paso, `doctor`, `--dry-run` y `cleanup`; probado en dispositivo
   limpio con `ROOT OK` y ambos checkers PASS.
+- **GUI de escritorio incluida**: `src/pc-root-tool/gui/` (CustomTkinter +
+  PyInstaller) con estado del dispositivo, ADB auto/sistema/del bundle,
+  Doctor, Cleanup, Uninstall con doble confirmación, barra de 7 pasos, log
+  con Copy/Save y About; bundle macOS x86_64 de 52 MB probado con doble clic
+  (firma ad-hoc; el `.app` no se commitea).
 - El bootloader sigue bloqueado, Knox lee `0x0` y `/system`/particiones no
   se modifican. **Esto no es un root persistente ni un gestor tipo
   Magisk/KernelSU.** SELinux debe quedar en Permissive, la credencial root
@@ -93,6 +98,15 @@ la protección de credenciales KDP en EL2 de Samsung.
    reconexión), timeouts (30 s/60 s), log, `doctor`, `--dry-run`, `cleanup`
    y verificación opcional de Root Checker por UI. Probado desde reboot
    limpio (Enforcing, sin módulo/su): pasos 1–7 OK, `ROOT OK`, exit 0.
+8. **GUI de escritorio (Sesión 18)**: `pc-root-tool/gui/` envuelve
+   `root.py` como subproceso (sin reescribirlo) con CustomTkinter; en el
+   bundle PyInstaller usa `--root-cli` + `runpy.run_path`. StatusCard con
+   serial redactado, selector de `adb`, confirmaciones, barra de 7 pasos,
+   log con colores/Copy/Save y cierre limpio del grupo de procesos. Probada
+   en SM-G990U3 limpio (idle, Doctor, pasos 1–7 con ambos checkers PASS,
+   Cleanup verificado, About, cierre durante operación sin huérfanos);
+   bundle macOS x86_64 de 52 MB con `adb-macos` incluido, abierto con doble
+   clic.
 
 Notas de build: el módulo 5.4 se compiló en macOS con NDK clang 21 contra
 el árbol fuente 5.4.289 de Samsung + delta OIZK2, con vermagic exacto
@@ -118,6 +132,7 @@ funciones KDP que no tienen thunks CFI.
 | SELinux | Permissive tras la ejecución (necesario para cargar el módulo) |
 | `su` | Funcional en `/system/bin/su` (daemon efímero en memoria, sin allowlist) |
 | Automatización PC | PASS — `src/pc-root-tool/root.py` desde reboot limpio (`ROOT OK`) |
+| GUI de escritorio | PASS — CustomTkinter + PyInstaller; bundle macOS x86_64 52 MB (firma ad-hoc), probada con dispositivo real |
 | Desinstalación | `scripts/uninstall_all.sh` (idempotente; ejecución destructiva completa pendiente de decisión del propietario) |
 
 ### Capturas
@@ -129,6 +144,15 @@ Components 1.14.0, color dinámico oscuro):
 |---|---|
 | ![UI principal de BootRoot](images/s13_ui_main.png) | ![Run now en progreso](images/s13_ui_running.png) |
 | ![Diálogo de log](images/s13_ui_log_dialog.png) | ![Paleta de color dinámico tras el cambio](images/s13_ui_final_palette.png) |
+
+GUI de escritorio (Sesión 18):
+
+| | |
+|---|---|
+| ![GUI idle](../src/pc-root-tool/gui/assets/screenshots/idle.png) | ![GUI running](../src/pc-root-tool/gui/assets/screenshots/running.png) |
+| ![GUI success](../src/pc-root-tool/gui/assets/screenshots/success.png) | ![GUI error](../src/pc-root-tool/gui/assets/screenshots/error.png) |
+
+![GUI about](../src/pc-root-tool/gui/assets/screenshots/about.png)
 
 ### Repositorio
 
@@ -144,13 +168,16 @@ Contenido:
 - `src/poc_leak_5.4`, `src/poc_write_5.4`, `src/poc_capmod`,
   `src/mod_kdp_root`, `src/bootroot`, `src/session15` (daemon `su`, cliente,
   `su_setup.sh`, `auto_root_cmd.sh` y notas de protocolo/permisos) y
-  `src/pc-root-tool` (`root.py`, payloads consolidados y README).
+  `src/pc-root-tool` (`root.py`, payloads consolidados, README y `gui/` con
+  la UI de escritorio, assets y capturas; el bundle `.app` no se incluye).
 - `scripts/uninstall_all.sh` y `scripts/sanitize_check.sh`.
 - `docs/responsible_disclosure.md` — estado de CVE, commits de fix y
   evaluación de divulgación.
 
 No se redistribuye firmware, `kernel.elf`, código fuente de Samsung, APK,
-keystore, `.ko` ni logs sin sanitizar.
+keystore ni logs sin sanitizar. Las únicas excepciones binarias son los
+payloads precompilados y sanitizados de `src/pc-root-tool/payloads/` y el
+`adb-macos` universal de la GUI.
 
 ### Limitaciones (importante)
 
@@ -195,6 +222,14 @@ keystore, `.ko` ni logs sin sanitizar.
   Root Checker es best-effort (versión/idioma/resolución); `cleanup` no
   desinstala BootRoot/Shizuku y el reboot es necesario para limpiar
   módulo/credenciales/Permissive.
+- **GUI de escritorio** requiere Python 3.12+/Tk 8.6+ en macOS para
+  desarrollo (el Tk 8.5 del sistema no renderiza CustomTkinter); el bundle
+  probado es macOS x86_64 con firma ad-hoc (sin notarizar) y no se
+  commitea. **Cleanup borra los payloads de `/data/local/tmp`**: tras
+  Cleanup + reboot el auto-root de BootRoot no correrá hasta volver a
+  ejecutar `root.py`/la GUI. “Uninstall everything” tiene doble
+  confirmación, pero no se probó destructivamente. Apple Silicon,
+  Windows y Linux no se probaron.
 
 ### Créditos
 

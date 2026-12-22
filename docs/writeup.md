@@ -68,7 +68,7 @@ Las contribuciones de este write-up son:
 El resultado es intencionalmente acotado: funciona en este build
 específico, deja SELinux en Permissive después de la ejecución y no
 provee un daemon `su` persistente ni un dominio `u:r:ksu:s0` sin
-Permissive. Esas limitaciones están documentadas en la Sección 10 en lugar
+Permissive. Esas limitaciones están documentadas en la Sección 11 en lugar
 de ocultarse.
 
 ## 2. Dispositivo, modelo de amenaza y mitigaciones
@@ -764,9 +764,145 @@ toggle de BootRoot se restauró a `true` después del test.
   `G990U3UESOIZK2` / kernel 5.4.289-qgki (excepción documentada a la regla
   de no publicar binarios).
 
-## 10. Estado final, limitaciones y divulgación responsable
+## 10. Sesión 18 — UI de escritorio (Desktop UI)
 
-### 10.1 Qué funciona
+Sesión 17 dejó `root.py` como herramienta de línea de comandos. Sesión 18
+añade una GUI de escritorio (`pc-root-tool/gui/`) con CustomTkinter y
+empaquetado PyInstaller para que el flujo completo pueda ejecutarse sin
+recordar flags de ADB, manteniendo la regla de que la GUI **no reescribe
+`root.py`**: lo llama como subproceso.
+
+### 10.1 Diseño de la interfaz
+
+La UI usa tema oscuro estilo Material 3 Expressive (`theme.py`: paleta,
+tipografía, radios y espaciado) y una ventana redimensionable de 900×700
+(mínimo 700×550) titulada `uhidroot — SM-G990U3 Root Tool`:
+
+- **StatusCard** (`widgets.py`): indicador ● verde/amarillo/rojo/azul,
+  título de estado, serial redactado por defecto (`REDACTED`; `--show-serial`
+  lo muestra), fingerprint, parche y SELinux, además de **Refrescar**.
+  Los datos salen de `root.py doctor`; el estado se clasifica como limpio
+  (`Enforcing`, sin `mod_kdp_root` ni `/system/bin/su`), rooteado
+  (`Permissive`, módulo o `su` presentes) o error.
+- **Selector de ADB**: `Auto` (primero `PATH`, luego el bundle), `Sistema`,
+  `Del bundle` (`assets/adb-macos`, universal x86_64/arm64, Apache-2.0) y
+  `Manual` + **Browse adb**. Se muestra solo el origen (`auto (adb)`,
+  `manual (adb)`, etc.), sin rutas locales en la UI.
+- **Acciones**: **▶ EJECUTAR ROOT** (botón grande, confirmación con
+  dispositivo/serial/fingerprint/parche/SELinux y aviso si no está limpio),
+  **Doctor**, **Cleanup** (confirmación; no desinstala BootRoot/Shizuku) y
+  **Uninstall everything** (texto rojo, doble confirmación, aviso de que
+  desinstala BootRoot y Shizuku-Next y reinicia). Todos se deshabilitan
+  mientras corre una operación.
+- **ProgressBar**: 7 segmentos, texto `Paso N/7: descripción` y porcentaje;
+  parsea `[*] Step N:` y las líneas `OK:`/`FAIL:`/`WARN:`/`SKIP:` de la
+  salida verbose de `root.py`. Las líneas `FAIL: Step N` no duplican evento.
+- **LogView**: `tk.Text` monoespaciado con colores (OK verde, FAIL rojo,
+  `[+]` azul, `[*]` gris, comandos `$` atenuados), auto-scroll, **Copy Log**
+  y **Save Log** con timestamp; redacta el serial en las líneas mostradas
+  (`<serial>`) salvo `--show-serial`.
+- **Footer/About**: versión 1.0, enlace al repositorio y diálogo About con
+  banner, limitaciones (Permissive, dependencia de parche/CVE, KDP/DEFEX,
+  daemon sin allowlist, `su` sin estado, Cleanup/payloads), disclaimer y
+  créditos.
+- **Iconos y assets**: `icon.png/.icns/.ico` y banner generados con Pillow;
+  `assets/screenshots/` contiene capturas reales de idle, running, success,
+  error y about.
+
+### 10.2 RootRunner, eventos y cierre limpio
+
+`root_runner.py` implementa `RootRunner` (y `UninstallRunner` para la
+retirada completa). En desarrollo ejecuta `python root.py <modo> --serial …
+--adb-path … --verbose`; en el bundle PyInstaller el ejecutable es la
+propia app, así que `RootRunner` invoca `sys.executable --root-cli …` y
+`main.py` despacha ese modo con `runpy.run_path()` sobre el `root.py`
+incluido como dato (`Contents/Resources/pc-root-tool/root.py`). Esto evita
+duplicar un segundo intérprete en el bundle y funcionó en macOS con
+`--windowed` (stdout/stderr redirigidos por tubería al subproceso).
+
+El hilo lector de `RootRunner` emite a una `queue.Queue` eventos
+`log_line`, `step_start`, `step_ok`, `step_fail` y `done`; la UI los consume
+en el hilo de Tk con `after(50, …)`. Al cerrar la ventana, recibir
+`SIGTERM`/`SIGINT` o pulsar cerrar durante una operación, `stop()` envía
+`SIGTERM` al grupo de procesos (`start_new_session` en POSIX) y programa
+`SIGKILL` tras 2 s si el hijo sigue vivo; no quedan `root.py`/`adb`
+huérfanos. `UninstallRunner` empuja el `uninstall_all.sh` incluido en
+`assets/` a `/data/local/tmp`, lo ejecuta con `--no-reboot` y después envía
+`adb reboot`.
+
+### 10.3 Errores y entorno de build
+
+- Si falta `root.py`, aparece una barra roja con **Browse root.py**; si
+  falta `adb`, el estado pasa a error con **Del bundle** o **Browse adb**;
+  sin dispositivo se muestra “Conecta el teléfono con depuración USB
+  activada”; si el preflight de `root.py` falla, el log muestra su error y
+  se sugiere **Doctor**.
+- **Tk en macOS 26**: el Python 3.9 del sistema (Tk 8.5) no dibuja los
+  Labels/Canvas de CustomTkinter (la ventana aparece vacía). La GUI y el
+  bundle se construyeron con Python 3.12.16 standalone + Tk 9.0,
+  CustomTkinter 6.0.0, Pillow 13.0.0 y PyInstaller 6.22.3.
+- `build.py` construye `--onedir --windowed`, incluye `root.py`,
+  `payloads/`, `assets/` (con `adb-macos`, iconos, banner, capturas y
+  `uninstall_all.sh`), `--collect-data customtkinter`, icono `.icns`,
+  bundle id `com.cast131.uhidroot`, fija versión 1.0 en `Info.plist` y
+  re-firma ad-hoc. El bundle resultante mide **52 MB** en macOS x86_64, se
+  abre con doble clic (`open dist/uhidroot.app` verificado; proceso y
+  ventana `uhidroot`) y no se commitea a Git.
+
+### 10.4 Pruebas en macOS
+
+En un SM-G990U3 real con BootRoot deshabilitado temporalmente
+(`pm disable-user --user 0 dev.local.bootroot`), arranque limpio
+(`Enforcing`, sin módulo ni `su`) y un harness de Tk que pulsa los mismos
+handlers de la UI y captura la ventana con CoreGraphics desde el propio
+proceso:
+
+1. **Idle**: estado verde “Limpio — listo para root”, serial `REDACTED`,
+   fingerprint/parche correctos, SELinux Enforcing.
+2. **Doctor**: log con secciones de diagnóstico y serial redactado, sin fuga.
+3. **Run**: confirmación → pasos 1–7, barra 5/7 al 57 % capturada en
+   running, `joeykrim=PASS, iboalali=PASS`, `ROOT OK`, 100 %, estado
+   amarillo “Root activo (Permisivo)” y SELinux Permissive (~60 s en la
+   prueba GUI).
+4. **Cleanup**: log completo; verificado en dispositivo que
+   `/system/bin/su`, copia sombra, payload `su` y socket desaparecen.
+5. **About**: contenido con limitaciones y disclaimer.
+6. **Cierre durante operación**: con un `root.py` lento simulado, cerrar la
+   app mata el PID hijo y su grupo (`alive=False, pg_alive=False`).
+7. **Error**: con un `adb` falso sin dispositivos, StatusCard roja “Sin
+   dispositivo”.
+8. **Bundle**: `--root-cli --dry-run` rc=0, `--root-cli doctor` rc=0,
+   doble clic y cierre limpio; `Info.plist` 1.0 y firma ad-hoc.
+
+Tras Cleanup se observó que los payloads de `/data/local/tmp` quedan
+borrados y que, sin ellos, BootRoot no puede ejecutar el auto-root en el
+siguiente reinicio. Se restauraron los 7 payloads desde
+`pc-root-tool/payloads/`, se reinició y se verificó el auto-root completo
+(`Permissive`, `mod_kdp_root` Live, daemon `su`, `/system/bin/su -c id` →
+`uid=0`, `AUTO_ROOT_DONE`, `su_ready=1`).
+
+### 10.5 Limitaciones de la GUI
+
+- Requiere Python 3.12+/Tk 8.6+ en macOS para desarrollo (el Tk 8.5 del
+  sistema no sirve); el bundle actual es macOS x86_64 con Tk 9.0 y
+  `adb-macos`; Apple Silicon, Windows y Linux no se probaron
+  (habría que reconstruir con el Python/plataforma correspondiente).
+- Firma ad-hoc: para distribución sin Gatekeeper hace falta Developer ID +
+  notarización; si macOS transloca el `.app` en solo lectura, `root.py`
+  puede fallar al escribir `pc-root-tool/logs` dentro del bundle.
+- Hereda todas las limitaciones de la cadena (Permissive, dependencia de
+  CVE/parche/KDP/DEFEX, `u:r:kernel:s0`, daemon `su` sin allowlist, `su`
+  sin estado, Root Checker por UI best-effort).
+- **Cleanup borra los payloads**: tras Cleanup + reboot el auto-root de
+  BootRoot no se ejecutará hasta volver a ejecutar `root.py`/la GUI (que
+  los empuja de nuevo). Cleanup no desinstala BootRoot/Shizuku.
+- **Uninstall everything** tiene doble confirmación y se revisó el flujo,
+  pero no se ejecutó destructivamente en esta sesión.
+- El bundle `.app` no se commitea; se distribuye aparte (GitHub Releases).
+
+## 11. Estado final, limitaciones y divulgación responsable
+
+### 11.1 Qué funciona
 
 En el SM-G990U3 probado:
 
@@ -785,6 +921,10 @@ En el SM-G990U3 probado:
 - `src/pc-root-tool/root.py` automatiza la cadena completa por ADB desde un
   dispositivo limpio, con verificación por paso, `doctor`, `--dry-run`,
   `cleanup` y Root Checker PASS (probado en SM-G990U3, `ROOT OK`).
+- La GUI de escritorio (`src/pc-root-tool/gui/`, CustomTkinter +
+  PyInstaller) ejecuta `root.py` como subproceso con estado, barra de 7
+  pasos, log en vivo, confirmaciones y cierre limpio; bundle macOS de 52 MB
+  arrancado con doble clic y flujo completo probado en dispositivo real.
 - `BootRoot` + Shizuku-Next re-aplican la cadena automáticamente en el
   arranque (~60–90 s con la copia sombra de `/system/bin`).
 - El bootloader sigue bloqueado, el dispositivo sigue usable entre
@@ -793,7 +933,7 @@ En el SM-G990U3 probado:
 - La app manager tiene toggle on/off, Run now manual, visor de log y un
   script de desinstalación limpio.
 
-### 10.2 Qué no funciona o queda limitado
+### 11.2 Qué no funciona o queda limitado
 
 Esta es la parte honesta, y importa más que la salida de éxito:
 
@@ -854,12 +994,20 @@ Esta es la parte honesta, y importa más que la salida de éxito:
   como script documentado para un dispositivo que el propietario acepte
   resetear. Si se ejecuta como `shell` sin root, los pasos que requieren
   root pueden fallar y el reinicio final limpia daemon/mounts/módulos.
+- **GUI de escritorio.** Requiere Python 3.12+/Tk 8.6+ en macOS para
+  desarrollo (el Tk 8.5 del Python del sistema en macOS 26 no renderiza
+  CustomTkinter). El bundle macOS probado es x86_64, con firma ad-hoc (sin
+  notarizar); Apple Silicon, Windows y Linux no se probaron. `Cleanup`
+  borra los payloads de `/data/local/tmp`, así que el auto-root de BootRoot
+  no se ejecutará en el siguiente boot hasta volver a ejecutar
+  `root.py`/la GUI; `Uninstall everything` tiene doble confirmación pero no
+  se probó destructivamente. El `.app` no se commitea.
 - **Entorno de build del módulo.** Se compiló en macOS con shims de host;
   un host Linux con el mismo source y toolchain es más simple. Los shims
   no se incluyen porque son específicos del host y el árbol de Samsung no
   se redistribuye.
 
-### 10.3 Divulgación responsable
+### 11.3 Divulgación responsable
 
 Ambas vulnerabilidades de kernel son públicas:
 
@@ -878,7 +1026,7 @@ escritura. Este repositorio no incluye ningún 0-day de kernel no
 divulgado. Consulta `responsible_disclosure.md` para el registro completo
 de divulgación y enlaces.
 
-## 11. Trabajo relacionado
+## 12. Trabajo relacionado
 
 - **CVE-2026-98499 / CVE-2026-99491, investigación upstream** de
   `woshigenm`: PoCs para 6.12/5.15 y el análisis del OOB read de Wacom y
@@ -902,12 +1050,15 @@ de divulgación y enlaces.
 - **DirtyFrag** (`v4bel/dirtyfrag`) y otra investigación LPE reciente se
   consultaron como contexto de diseño de primitivas/allocator.
 
-## 12. Reproducibilidad y verificación
+## 13. Reproducibilidad y verificación
 
 El repositorio público contiene solo fuentes sanitizadas, notas de
 análisis, logs crudos seleccionados y capturas de UI. No contiene
-firmware, `boot.img`, `kernel.elf`, source de Samsung, binarios
-precompilados, archivos `.ko`, APKs, keystores ni contraseñas de firma.
+firmware, `boot.img`, `kernel.elf`, source de Samsung, APKs, keystores ni
+contraseñas de firma. Las únicas excepciones binarias son los payloads
+precompilados y sanitizados de `src/pc-root-tool/payloads/` (ELF y `.ko`
+sin `debug_info`) y el `adb-macos` universal de la GUI (Platform-Tools,
+Apache-2.0); el bundle `.app` no se commitea.
 
 Una reproducción de alto nivel en un SM-G990U3 propio con el mismo build:
 
@@ -943,7 +1094,7 @@ Toggle OFF + reinicio de la app está verificado para omitir la cadena
 (Enforcing, sin módulo, sin log), así que el experimento se puede dejar en
 un estado no-root entre pruebas.
 
-## 13. Trabajo futuro
+## 14. Trabajo futuro
 
 - **Dominio SELinux**: hace falta un dominio propio `u:r:ksu:s0` o
   política/dominio equivalente para una shell root que siga funcionando en
@@ -976,11 +1127,16 @@ un estado no-root entre pruebas.
   builds y añadir pruebas automáticas de `root.py` (por ejemplo, simular
   `--force` y estados de error sin dispositivo físico); mantener el
   conjunto actual específico de G990U3UESOIZK2.
+- **GUI multiplataforma y distribución**: construir y probar el bundle en
+  macOS arm64/universal2, Windows y Linux; firmar con Developer ID,
+  notarizar y publicar un `.zip` en GitHub Releases; considerar un
+  `--log-dir` escribible para evitar problemas si macOS transloca el `.app`
+  en solo lectura.
 - **Divulgación**: notificar a seguridad de Samsung el abuso de KDP/KFD
   si se desea hardening de vendor; los bugs de memoria ya son públicos y
   están corregidos upstream.
 
-## 14. Referencias
+## 15. Referencias
 
 1. NVD — CVE-2026-98499: <https://nvd.nist.gov/vuln/detail/CVE-2026-98499>
 2. NVD — CVE-2026-99491: <https://nvd.nist.gov/vuln/detail/CVE-2026-99491>

@@ -1,0 +1,6 @@
+# Runtime dependencies for the uhidroot desktop GUI
+customtkinter>=5.2.0
+pillow>=10.0
+
+# Build dependency (PyInstaller)
+pyinstaller>=6.0

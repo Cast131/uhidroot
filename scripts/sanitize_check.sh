@@ -37,6 +37,10 @@ for pat in "${PATTERNS[@]}"; do
       --exclude=gradle-wrapper.jar \
       --exclude='*.png' \
       -e "$pat" . 2>/dev/null || true)
+  # El bundle id público de la GUI (mismo handle público del repo) es intencional.
+  if [ "$pat" = "cast131" ] && [ -n "$out" ]; then
+    out=$(printf '%s\n' "$out" | grep -v 'com\.cast131\.uhidroot' || true)
+  fi
   if [ -n "$out" ]; then
     echo "[sanitize] el patrón '$pat' coincidió:"
     echo "$out"

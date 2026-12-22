@@ -16,9 +16,14 @@
 - `pc-root-tool/` — `root.py` (Python 3.8+, solo stdlib) para automatizar la
   cadena completa por ADB, payloads consolidados/sanitizados en `payloads/`
   y README de uso, doctor, cleanup y limitaciones.
+- `pc-root-tool/gui/` — UI de escritorio con CustomTkinter + PyInstaller
+  (fuentes, `build.py`, `requirements.txt`, assets, capturas y README); el
+  bundle `.app` no se commitea. Incluye `assets/adb-macos` (adb universal de
+  Android SDK Platform-Tools, Apache-2.0) como opción para el modo “Del
+  bundle”.
 
 Este repositorio no incluye firmware, `boot.img`, `kernel.elf`, APK ni
-keystore. La única excepción de binarios son los payloads precompilados y
-sanitizados de `pc-root-tool/payloads/` (ELF y `.ko` sin `debug_info`) que
-usa el script de PC; el resto de `src/` es código fuente. Consulta
+keystore. Las únicas excepciones de binarios son los payloads precompilados
+y sanitizados de `pc-root-tool/payloads/` (ELF y `.ko` sin `debug_info`) y
+el `adb-macos` de la GUI; el resto de `src/` es código fuente. Consulta
 `../README.md`, `../docs/writeup.md` y `../THIRD_PARTY_NOTICES.md`.

@@ -2,7 +2,9 @@
 
 Este repositorio contiene código de investigación derivado de, o dependiente
 de, proyectos de terceros. No se redistribuye firmware, código fuente de
-Samsung, `.ko` precompilados, APKs, keystores ni binarios upstream.
+Samsung, APKs, keystores ni binarios upstream, salvo los payloads
+precompilados y sanitizados de `src/pc-root-tool/payloads/` (ELF y `.ko` sin
+`debug_info`) y el binario `adb-macos` de la GUI descrito abajo.
 
 ## CVE-2026-98499 (MIT)
 
@@ -45,6 +47,22 @@ Samsung, `.ko` precompilados, APKs, keystores ni binarios upstream.
   los avisos exactos).
 - El Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`) es de
   Gradle, bajo licencia Apache-2.0.
+
+## GUI de escritorio
+
+- `src/pc-root-tool/gui/` es código original de este proyecto, bajo
+  GPL-2.0-only. Usa las siguientes dependencias (instaladas con pip; no se
+  empaquetan en el repositorio):
+  - **CustomTkinter** (`customtkinter>=5.2.0`) — MIT License.
+  - **Pillow** (`pillow>=10.0`) — HPND License.
+  - **PyInstaller** (`pyinstaller>=6.0`) — GPL-2.0 con excepción de
+    bootloader; solo se usa como herramienta de build local.
+- `src/pc-root-tool/gui/assets/adb-macos` es `adb` de Android SDK
+  Platform-Tools (versión 37.0.3, binario universal macOS x86_64/arm64),
+  redistribuido como conveniencia para el modo “Del bundle”. Android SDK
+  Platform-Tools se distribuye bajo Apache License 2.0:
+  <https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/LICENSE>.
+  El bundle `.app` generado no se commitea al repositorio.
 
 ## Referenciados pero no redistribuidos
 

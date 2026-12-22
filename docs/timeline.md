@@ -1,10 +1,11 @@
-# Cronología de las 13 sesiones de investigación
+# Cronología de las sesiones de investigación
 
-Todas las sesiones se realizaron el 2026-12-19 en un SM-G990U3 propio con
-Android 16 / One UI 8, kernel 5.4.289-qgki, build `G990U3UESOIZK2`. El
-trabajo se hizo en un repositorio de laboratorio privado; el repositorio
-público contiene fuentes sanitizadas, notas de análisis, logs crudos
-seleccionados y capturas de la UI.
+Las Sesiones 1–13 se realizaron el 2026-12-19 y las Sesiones 14–18 el
+2026-12-19/21, en un SM-G990U3 propio con Android 16 / One UI 8, kernel
+5.4.289-qgki, build `G990U3UESOIZK2`. El trabajo se hizo en un repositorio
+de laboratorio privado; el repositorio público contiene fuentes
+sanitizadas, notas de análisis, logs crudos seleccionados y capturas de la
+UI.
 
 | Sesión | Enfoque | Resultado |
 |---:|---|---|
@@ -21,6 +22,11 @@ seleccionados y capturas de la UI.
 | 11 | Auto-trigger en boot | Shizuku-Next arranca en boot con wireless debugging (no hay agente FOTA de Samsung en el dispositivo); la app `BootRoot` arranca por `BOOT_COMPLETED` → foreground service → shell de Shizuku → `auto_root_cmd.sh`; primer auto-root exitoso en ~54 s; corregidos timeouts de evdev, vida del broadcast y crashes de `system_server` por instalación incremental en Android 16 |
 | 12 | Pulido y rollback del auto-root | Añadidos toggle (`auto_root_enabled`), UI de estado/log, Run now y `uninstall_all.sh` idempotente; verificados toggle OFF+reinicio (sin cadena), Run now y toggle ON+reinicio; desinstalación destructiva completa pendiente de confirmación del propietario |
 | 13 | UI Material 3 Expressive | Migración de BootRoot a Gradle 8.14/AGP 8.11.1 con Material 1.14.0, `Theme.Material3Expressive.DynamicColors`, loading indicator, Snackbars, animaciones spring, diálogo de log con Copy y color dinámico; pruebas repetidas y capturas de UI |
+| 14 | Writeup público y sanitización | Repo público sanitizado (`uhidroot-public`), README, paper técnico, timeline, posts, divulgación responsable, licencias y `sanitize_check.sh`; traducción al español, título y metadatos descubribles |
+| 15 | `su` funcional y Root Checker | Daemon `su` integrado en `poc_capmod --su-daemon` (fork del hijo root, socket `/data/local/tmp/su.sock`), cliente `su` con stdout/stderr separados, `su_setup.sh` con copia sombra de `/system/bin` y bind mounts con labels SELinux preservados; Root Checker Basic y Basic Root Checker PASS |
+| 16 | Cierre: uninstall y repo público | `uninstall_all.sh` actualizado con la limpieza de Sesión 15 (sintaxis `sh -n`, sin ejecución destructiva); repo público actualizado con fuentes, docs, logs sanitizados y sanitizer limpio |
+| 17 | Automatización PC | `pc-root-tool/root.py` (Python 3.8+, stdlib) con `run`, `doctor`, `cleanup`, `--dry-run`, `--force`; payloads consolidados y sanitizados; prueba desde reboot limpio con pasos 1–7 OK, ambos checkers PASS y `ROOT OK` en ~31 s |
+| 18 | UI de escritorio | GUI CustomTkinter + PyInstaller (`pc-root-tool/gui/`), bundle macOS x86_64 de 52 MB con firma ad-hoc y `adb-macos` incluido; StatusCard, ADB auto/sistema/del bundle, Doctor, Cleanup, Uninstall con doble confirmación, barra de 7 pasos, log con Copy/Save y About; probada en SM-G990U3 limpio, cierre limpio del hijo y apertura con doble clic |
 
 ## Hitos clave en detalle
 

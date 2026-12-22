@@ -170,6 +170,21 @@ que no contienen PII y que el `.ko` conserva su `vermagic` exacto.
   Permissive hasta el reboot. `cleanup` no desinstala BootRoot ni
   Shizuku-Next; para una retirada completa del auto-root usa además
   `scripts/uninstall_all.sh`.
+- **Importante:** `cleanup` borra los payloads de `/data/local/tmp`
+  (`poc_*`, `mod_kdp_root.ko`, `su`, `su_setup.sh`, `auto_root_cmd.sh`).
+  Tras Cleanup + reboot, BootRoot no podrá ejecutar el auto-root hasta que
+  se vuelva a ejecutar `root.py` (o la GUI), que los empuja de nuevo.
+
+## GUI de escritorio
+
+`gui/` contiene una UI con CustomTkinter + PyInstaller que llama a
+`root.py` como subproceso (sin reescribirlo): StatusCard, selector de ADB
+(Auto/Sistema/Del bundle/Manual), Doctor, Cleanup, Uninstall everything con
+doble confirmación, ▶ EJECUTAR ROOT con confirmación, barra de 7 pasos, log
+con Copy/Save y About. Ver [gui/README.md](gui/README.md) para requisitos,
+build (`python3 build.py --clean` → `dist/uhidroot.app`, ~52 MB, no se
+commitea), capturas y limitaciones (Tk 8.6+ en macOS, firma ad-hoc,
+Cleanup/payloads, etc.).
 
 ## Limitaciones
 
