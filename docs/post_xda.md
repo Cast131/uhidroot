@@ -162,7 +162,7 @@ Contenido:
 
 - `docs/writeup.md` — paper técnico completo con offsets, mitigaciones,
   pasos de build y límites.
-- `docs/timeline.md` — las 13 sesiones de investigación en breve.
+- `docs/timeline.md` — las sesiones de investigación en breve.
 - `docs/analysis/` — notas sanitizadas y logs crudos sanitizados
   seleccionados.
 - `src/poc_leak_5.4`, `src/poc_write_5.4`, `src/poc_capmod`,

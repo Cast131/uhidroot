@@ -9,7 +9,7 @@ en el repositorio público y recoge el resumen de la sesión 14.
 ### Objetivo
 
 Preparar un repositorio público sanitizado con el writeup técnico, la
-cronología de las 13 sesiones, análisis/logs seleccionados, fuentes sin
+cronología de las sesiones, análisis/logs seleccionados, fuentes sin
 binarios, app BootRoot sin secretos, posts para Reddit/XDA y el estado de
 divulgación responsable.
 
@@ -50,7 +50,7 @@ divulgación responsable.
   mitigaciones, port 5.4 de los dos CVE, bypass KDP, build del módulo en
   macOS, auto-trigger, estado final, limitaciones, trabajo relacionado,
   reproducibilidad y referencias.
-- `docs/timeline.md` — cronología resumida de las 13 sesiones.
+- `docs/timeline.md` — cronología resumida de las sesiones.
 - `docs/responsible_disclosure.md` — estado NVD/fixes/comprobación de
   0-day no divulgado.
 - `docs/post_reddit.md` y `docs/post_xda.md` — borradores de post corto

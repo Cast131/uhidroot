@@ -271,7 +271,7 @@ siguiente boot.
 - [docs/writeup.md](docs/writeup.md) — paper técnico completo (abstract,
   mitigaciones, ports de CVE, bypass KDP, build del módulo, auto-trigger,
   límites).
-- [docs/timeline.md](docs/timeline.md) — resumen de las 13 sesiones de
+- [docs/timeline.md](docs/timeline.md) — resumen de las sesiones de
   investigación.
 - [docs/responsible_disclosure.md](docs/responsible_disclosure.md) — estado
   de los CVE, commits de fix y evaluación de divulgación.
